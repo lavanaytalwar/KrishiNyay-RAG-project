@@ -304,7 +304,7 @@ CHROMA_PATH=demo_chroma_db
 CHUNKS_DIR=demo_data/chunks
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=...
-GEMINI_MODEL=gemini-1.5-flash
+GEMINI_MODEL=gemini-2.5-flash-lite
 ```
 
 Validate the packaged public demo locally:

@@ -23,7 +23,7 @@ CHROMA_PATH=demo_chroma_db
 CHUNKS_DIR=demo_data/chunks
 LLM_PROVIDER=gemini
 GEMINI_API_KEY=your_hugging_face_space_secret
-GEMINI_MODEL=gemini-1.5-flash
+GEMINI_MODEL=gemini-2.5-flash-lite
 ```
 
 Optional live mandi prices:
@@ -84,7 +84,7 @@ ENABLE_LIVE_INGEST=false
 CHROMA_PATH=demo_chroma_db
 CHUNKS_DIR=demo_data/chunks
 LLM_PROVIDER=gemini
-GEMINI_MODEL=gemini-1.5-flash
+GEMINI_MODEL=gemini-2.5-flash-lite
 HF_HUB_OFFLINE=0
 TRANSFORMERS_OFFLINE=0
 ```
