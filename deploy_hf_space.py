@@ -170,6 +170,10 @@ def main() -> int:
         )
         print(f"Space ready: {repo_url}")
 
+        for key, value in PUBLIC_VARIABLES.items():
+            api.add_space_variable(args.repo_id, key=key, value=value)
+            print(f"Variable configured: {key}={value}")
+
         for key in SECRET_KEYS:
             value = os.environ.get(key, "").strip()
             if not value:
