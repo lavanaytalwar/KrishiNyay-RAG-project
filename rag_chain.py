@@ -84,6 +84,11 @@ def _sanitize_llm_error(exc: Exception) -> str:
     message = str(exc).strip()
     if not message:
         return "The local model did not return a usable response."
+    message = re.sub(r"([?&](?:key|api_key|token)=)[^&\s]+", r"\1[redacted]", message, flags=re.IGNORECASE)
+    for secret_name in ["GEMINI_API_KEY", "ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"]:
+        secret_value = os.environ.get(secret_name, "").strip()
+        if secret_value:
+            message = message.replace(secret_value, "[redacted]")
     if len(message) > 220:
         message = message[:217].rstrip() + "..."
     return message
