@@ -9,7 +9,7 @@ Usage:
     results = vs.query("PM-KISAN ke liye kaun eligible hai", n=3)
 """
 
-import json, pickle, logging, math, os, re, shutil, tempfile
+import json, pickle, logging, math, os, re, shutil, sqlite3, tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Optional
@@ -73,6 +73,12 @@ class VectorStore:
         repository files locally and works on hosts where the app bundle is not
         writable.
         """
+        if not self._chroma_collection_exists(source_dir):
+            raise RuntimeError(
+                f"Chroma source at {source_dir} does not contain collection {COLLECTION}. "
+                "Rebuild or redeploy the packaged demo_chroma_db index."
+            )
+
         force_runtime_copy = (
             self._env_flag("DEMO_PUBLIC")
             or self._env_flag("CHROMA_RUNTIME_COPY")
@@ -93,10 +99,38 @@ class VectorStore:
         if runtime_dir.resolve() == source_dir.resolve():
             return source_dir
 
+        if runtime_dir.exists() and not self._chroma_collection_exists(runtime_dir):
+            log.warning(
+                "Runtime Chroma path %s is missing %s; refreshing from %s",
+                runtime_dir,
+                COLLECTION,
+                source_dir,
+            )
+            shutil.rmtree(runtime_dir)
+
         if not runtime_dir.exists():
             log.info("Copying public demo Chroma index from %s to %s", source_dir, runtime_dir)
             shutil.copytree(source_dir, runtime_dir)
         return runtime_dir
+
+    @staticmethod
+    def _chroma_collection_exists(chroma_dir: Path) -> bool:
+        sqlite_path = chroma_dir / "chroma.sqlite3"
+        if not sqlite_path.exists():
+            return False
+
+        try:
+            conn = sqlite3.connect(f"file:{sqlite_path}?mode=ro", uri=True)
+            try:
+                row = conn.execute(
+                    "select 1 from collections where name = ? limit 1",
+                    (COLLECTION,),
+                ).fetchone()
+            finally:
+                conn.close()
+            return row is not None
+        except sqlite3.Error:
+            return False
 
     def _collection_dim(self) -> Optional[int]:
         """Return stored embedding dimension for non-empty Chroma collections."""
