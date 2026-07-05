@@ -304,6 +304,12 @@ def test_dynamic_status_and_system_info(client: TestClient) -> None:
     assert_true("MiniLM" in system["answer"], "system answer should report retrieval backend")
     assert_true(system["evidence_verified"], "system info should include evidence verifier metadata")
 
+    retrieval = post_query(client, {"question": "okay how do you retrieve through rag"})
+    assert_true(retrieval["route"] == "system_info", "RAG meta question should use system info")
+    assert_true(retrieval["route_reason"] == "system_retrieval_info", "RAG meta answer should explain retrieval")
+    assert_true("Chroma" in retrieval["answer"], "RAG meta answer should mention Chroma retrieval")
+    assert_true("Telangana" not in retrieval["answer"], "RAG meta question should not retrieve arbitrary corpus chunks")
+
 
 def main() -> int:
     client = TestClient(app_module.app)

@@ -50,6 +50,10 @@ SYSTEM_INFO_PATTERNS = (
     r"\b(which|what)\s+ai\s+model\b",
     r"\b(is this|are you using)\s+(ollama|llama|claude|gemini|openrouter)\b",
     r"\bwhich\s+provider\b",
+    r"\bhow\b.*\b(retrieve|retrieval|rag|chunks?)\b",
+    r"\b(retrieve|retrieval)\b.*\b(rag|chunks?)\b",
+    r"\bhow\b.*\brag\b.*\b(work|works|working)\b",
+    r"\b(minilm|hybrid retrieval|lexical retrieval|vector search|chroma)\b",
 )
 AGRICULTURE_MODEL_CONTEXT = (
     "yield",

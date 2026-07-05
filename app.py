@@ -377,6 +377,10 @@ SYSTEM_INFO_PATTERNS = [
     r"\b(which|what)\s+ai\s+model\b",
     r"\b(is this|are you using)\s+(ollama|llama|claude|gemini|openrouter)\b",
     r"\bwhich\s+provider\b",
+    r"\bhow\b.*\b(retrieve|retrieval|rag|chunks?)\b",
+    r"\b(retrieve|retrieval)\b.*\b(rag|chunks?)\b",
+    r"\bhow\b.*\brag\b.*\b(work|works|working)\b",
+    r"\b(minilm|hybrid retrieval|lexical retrieval|vector search|chroma)\b",
 ]
 
 AGRICULTURE_MODEL_CONTEXT = [
@@ -409,12 +413,28 @@ def route_system_query(question: str) -> Optional[dict]:
     embedding_backend = stats.get("embedding_backend", "unknown")
     total_chunks = stats.get("total_chunks", "unknown")
     mandi_status = "configured" if live_status.get("mandi_api_configured") else "not configured"
-
-    return {
-        "mode": "system_info",
-        "route": "system_info",
-        "route_reason": "system_model_info",
-        "answer": (
+    asks_about_retrieval = any(
+        term in normalized
+        for term in [
+            "rag",
+            "retrieve",
+            "retrieval",
+            "chunk",
+            "chunks",
+            "minilm",
+            "hybrid retrieval",
+            "vector search",
+            "chroma",
+        ]
+    )
+    route_reason = "system_retrieval_info" if asks_about_retrieval else "system_model_info"
+    answer = (
+        "For RAG retrieval, KrishiNyay first classifies the question. Static scheme, legal, credit, and crop questions go to the stored document index; live weather/mandi/status questions go to guarded tools instead. "
+        f"For static RAG, the query is normalized, embedded with {embedding_backend}, searched against Chroma, then boosted with {retrieval_mode} scoring over {total_chunks} indexed chunks. "
+        "The top retrieved government-source chunks are verified for route/source relevance and passed to the configured LLM for a concise farmer-facing answer. "
+        f"Answer generation is currently configured as {chain.llm_provider}."
+        if asks_about_retrieval
+        else (
             "This is KrishiNyay AI. Retrieval uses "
             f"{embedding_backend} embeddings with {retrieval_mode} over {total_chunks} indexed chunks. "
             f"Answer generation is currently configured as {chain.llm_provider}. "
@@ -422,7 +442,14 @@ def route_system_query(question: str) -> Optional[dict]:
             f"Weather uses {live_status.get('weather_provider', 'the configured weather provider')}; "
             f"mandi prices use {live_status.get('mandi_provider', 'the configured mandi provider')} "
             f"when the API key is {mandi_status}."
-        ),
+        )
+    )
+
+    return {
+        "mode": "system_info",
+        "route": "system_info",
+        "route_reason": route_reason,
+        "answer": answer,
         "sources": [
             {
                 "display": "KrishiNyay runtime configuration",
