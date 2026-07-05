@@ -26,8 +26,8 @@ PUBLIC_VARIABLES = {
     "CHUNKS_DIR": "demo_data/chunks",
     "LLM_PROVIDER": "gemini",
     "GEMINI_MODEL": "gemini-1.5-flash",
-    "HF_HUB_OFFLINE": "1",
-    "TRANSFORMERS_OFFLINE": "1",
+    "HF_HUB_OFFLINE": "0",
+    "TRANSFORMERS_OFFLINE": "0",
 }
 
 SECRET_KEYS = [
