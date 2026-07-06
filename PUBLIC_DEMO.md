@@ -14,7 +14,9 @@ This guide is for showing KrishiNyay AI as an unlisted public demo.
 - Local backup generation: Ollama `llama3.1:8b`
 - Public ingest: disabled
 
-## Required Public Demo Environment
+## Required Public Demo Configuration
+
+Set these as normal Hugging Face Space variables:
 
 ```env
 DEMO_PUBLIC=true
@@ -22,16 +24,12 @@ ENABLE_LIVE_INGEST=false
 CHROMA_PATH=demo_chroma_db
 CHUNKS_DIR=demo_data/chunks
 LLM_PROVIDER=gemini
-GEMINI_API_KEY=your_hugging_face_space_secret
 GEMINI_MODEL=gemini-2.5-flash-lite
 ```
 
-Optional live mandi prices:
+Set `GEMINI_API_KEY` as a Hugging Face Space Secret. Do not set it as a public Space variable, commit it to Git, or expose it through frontend code.
 
-```env
-DATA_GOV_IN_API_KEY=your_data_gov_key
-AGMARKNET_API_KEY=your_data_gov_key
-```
+Optional live mandi prices use `DATA_GOV_IN_API_KEY` or `AGMARKNET_API_KEY`; set either one as a Space Secret if live mandi lookup is needed.
 
 Weather does not require a key. It uses Open-Meteo with IMD/Mausam shown for official verification.
 
@@ -71,10 +69,12 @@ krishinyay-env/bin/python deploy_hf_space.py \
 Deploy with Gemini configured:
 
 ```bash
-GEMINI_API_KEY=... krishinyay-env/bin/python deploy_hf_space.py \
+krishinyay-env/bin/python deploy_hf_space.py \
   --repo-id lavanay1/krishinyay-ai \
   --require-gemini-key
 ```
+
+Run that command only after `GEMINI_API_KEY` is present in the local backend environment. The helper uploads it as a Space Secret and prints only whether it is set.
 
 The helper sets these public Space variables automatically:
 
@@ -117,8 +117,10 @@ PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache krishinyay-env/bin/python va
 Launch validation with Gemini:
 
 ```bash
-PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache LLM_PROVIDER=gemini GEMINI_API_KEY=... krishinyay-env/bin/python validate_public_demo.py --require-gemini
+PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache LLM_PROVIDER=gemini krishinyay-env/bin/python validate_public_demo.py --require-gemini
 ```
+
+Run the launch validation only in a backend shell where `GEMINI_API_KEY` is already set, or after configuring the deployed Space Secret.
 
 Full local regression:
 

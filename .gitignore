@@ -22,8 +22,14 @@ krishinyay-env/
 
 # Local secrets/config
 .env
+.env.local
 .env.*
 !.env.example
+secrets/
+*.secret
+*.token
+*.key
+*.pem
 
 # Optional large local demo media
 web/media/*.mp4
@@ -35,3 +41,10 @@ web/media/*.webm
 chroma_db/
 data/
 logs/
+*.log
+.cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+outputs/
+work/

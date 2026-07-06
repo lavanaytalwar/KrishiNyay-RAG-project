@@ -52,6 +52,19 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
+function serverErrorMessage(response, fallback) {
+  if (response.status === 429) {
+    return "Rate limit reached. Please try again after the 6-hour window resets.";
+  }
+  return fallback;
+}
+
+function raiseForStatus(response, fallback) {
+  if (!response.ok) {
+    throw new Error(serverErrorMessage(response, fallback));
+  }
+}
+
 function setRoute(route) {
   const selected = pages[route] ? route : "home";
   Object.entries(pages).forEach(([key, page]) => {
@@ -430,7 +443,7 @@ function renderApiKeyGuide(config, health = state.health) {
       <ol>
         ${steps.map((step) => `<li>${escapeHtml(step)}</li>`).join("")}
       </ol>
-      <code>${escapeHtml(guide.env || "DATA_GOV_IN_API_KEY=your_key_here")}</code>
+      <code>${escapeHtml(guide.env || "DATA_GOV_IN_API_KEY or AGMARKNET_API_KEY")}</code>
       <p>${escapeHtml(guide.note || "")}</p>
     </div>
   `;
@@ -502,7 +515,7 @@ function applyPublicDemoLock() {
 async function fetchDemoConfig() {
   try {
     const response = await fetch("/demo-config");
-    if (!response.ok) throw new Error(await response.text());
+    raiseForStatus(response, "Demo configuration is unavailable.");
     const config = await response.json();
     state.demoConfig = config;
     renderPhaseGrid(config);
@@ -525,7 +538,7 @@ async function fetchDemoConfig() {
 async function fetchHealth() {
   try {
     const response = await fetch("/health");
-    if (!response.ok) throw new Error(await response.text());
+    raiseForStatus(response, "Backend health is unavailable.");
     const health = await response.json();
     state.health = health;
     renderStatus(health);
@@ -556,7 +569,7 @@ async function askQuestion(question) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    if (!response.ok) throw new Error(await response.text());
+    raiseForStatus(response, "The assistant could not process the request right now.");
     const data = await response.json();
     loadingMessage.remove();
     const isSystem = data.route === "system_info";
@@ -655,7 +668,7 @@ ingestForm.addEventListener("submit", async (event) => {
       headers,
       body: JSON.stringify(payload),
     });
-    if (!response.ok) throw new Error(await response.text());
+    raiseForStatus(response, "Ingest failed. Check backend configuration.");
     const data = await response.json();
     ingestResult.textContent = `Indexed ${data.chunks_added} chunks as ${data.doc_id}.`;
     ingestForm.reset();

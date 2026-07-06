@@ -23,6 +23,7 @@ from language_policy import detect_answer_language, prompt_language_instruction,
 from query_utils import normalize_query
 
 log = logging.getLogger("krishinyay.rag_chain")
+GENERIC_GENERATION_ERROR = "Answer generation is temporarily unavailable; showing a source-grounded fallback."
 
 # ── Prompt templates ───────────────────────────────────────────────────────
 
@@ -94,6 +95,10 @@ def _sanitize_llm_error(exc: Exception) -> str:
     return message
 
 
+def _gemini_api_key_configured() -> bool:
+    return bool(os.getenv("GEMINI_API_KEY", "").strip())
+
+
 # ── LLM backends ───────────────────────────────────────────────────────────
 
 def _call_anthropic(prompt: str) -> str:
@@ -112,20 +117,41 @@ def _call_gemini(prompt: str) -> str:
     """Call Gemini REST API without adding a Google SDK dependency."""
     import requests
 
-    api_key = os.environ["GEMINI_API_KEY"]
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Gemini API key is not configured.")
     model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{model}:generateContent?key={api_key}"
+        f"{model}:generateContent"
     )
-    resp = requests.post(
-        url,
-        json={"contents": [{"parts": [{"text": prompt}]}]},
-        timeout=60,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    try:
+        resp = requests.post(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            json={"contents": [{"parts": [{"text": prompt}]}]},
+            timeout=60,
+        )
+    except requests.Timeout as exc:
+        raise RuntimeError("Gemini request timed out.") from exc
+    except requests.RequestException as exc:
+        raise RuntimeError("Gemini request failed.") from exc
+
+    if resp.status_code >= 400:
+        log.warning("Gemini API returned HTTP %s", resp.status_code)
+        raise RuntimeError("Gemini request failed.")
+
+    try:
+        data = resp.json()
+        answer = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError("Gemini returned an unusable response.") from exc
+    if not answer:
+        raise RuntimeError("Gemini returned an empty response.")
+    return answer
 
 
 def _call_openrouter(prompt: str) -> str:
@@ -235,7 +261,7 @@ def _choose_llm():
     configured_ollama = os.environ.get("OLLAMA_MODEL", "llama3.1:8b")
 
     if provider == "gemini":
-        if not os.environ.get("GEMINI_API_KEY"):
+        if not _gemini_api_key_configured():
             raise RuntimeError("LLM_PROVIDER=gemini requires GEMINI_API_KEY.")
         log.info("Using Gemini API")
         return "gemini", _call_gemini
@@ -287,7 +313,7 @@ def _choose_llm():
             f"Run: ollama pull {configured_ollama}"
         )
 
-    if os.environ.get("GEMINI_API_KEY"):
+    if _gemini_api_key_configured():
         log.info("Using Gemini API")
         return "gemini", _call_gemini
 
@@ -302,10 +328,10 @@ def _choose_llm():
 
     # Template fallback
     log.warning("No LLM backend found — using template fallback")
-    log.warning("  For Gemini : export GEMINI_API_KEY=...")
-    log.warning("  For OpenRouter: export OPENROUTER_API_KEY=...")
+    log.warning("  For Gemini : set GEMINI_API_KEY in the backend environment")
+    log.warning("  For OpenRouter: set OPENROUTER_API_KEY in the backend environment")
     log.warning("  For Ollama : install ollama.com → ollama pull %s", configured_ollama)
-    log.warning("  For Anthropic: export ANTHROPIC_API_KEY=sk-...")
+    log.warning("  For Anthropic: set ANTHROPIC_API_KEY in the backend environment")
     return "template", None
 
 
@@ -381,12 +407,20 @@ class RAGChain:
                         answer = self.llm_fn(prompt)
                         generation_status = "generated_after_retry"
                     except Exception as retry_exc:
-                        generation_error = _sanitize_llm_error(retry_exc)
-                        log.warning("LLM call failed after retry (%s) — using template fallback", generation_error)
+                        generation_error = GENERIC_GENERATION_ERROR
+                        log.warning(
+                            "LLM call failed after retry for provider %s (%s) — using template fallback",
+                            self.llm_provider,
+                            retry_exc.__class__.__name__,
+                        )
                         answer = _template_answer(question, results)
                 else:
-                    generation_error = _sanitize_llm_error(exc)
-                    log.warning("LLM call failed (%s) — using template fallback", generation_error)
+                    generation_error = GENERIC_GENERATION_ERROR
+                    log.warning(
+                        "LLM call failed for provider %s (%s) — using template fallback",
+                        self.llm_provider,
+                        exc.__class__.__name__,
+                    )
                     answer = _template_answer(question, results)
         else:
             generation_error = "No LLM backend configured."
@@ -461,8 +495,12 @@ class RAGChain:
                     answer = self.llm_fn(retry_prompt)
                     generation_status = "generated_from_verified_evidence_after_language_retry"
             except Exception as exc:
-                generation_error = _sanitize_llm_error(exc)
-                log.warning("Evidence synthesis failed (%s) — using verified tool answer", generation_error)
+                generation_error = GENERIC_GENERATION_ERROR
+                log.warning(
+                    "Evidence synthesis failed for provider %s (%s) — using verified tool answer",
+                    self.llm_provider,
+                    exc.__class__.__name__,
+                )
 
         return {
             "answer": answer,

@@ -1,8 +1,14 @@
 .git
 .DS_Store
 .env
+.env.local
 .env.*
 !.env.example
+secrets/
+*.secret
+*.token
+*.key
+*.pem
 
 __pycache__/
 *.py[cod]
@@ -18,8 +24,10 @@ krishinyay-env/
 chroma_db/
 data/
 logs/
+*.log
 outputs/
 work/
+.cache/
 
 web/media/*.mp4
 web/media/*.mov

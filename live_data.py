@@ -113,6 +113,31 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _sanitize_live_error(exc: Exception) -> str:
+    """Return a short error string that is safe to show in API responses."""
+    message = str(exc).strip() or "live data request failed"
+    message = re.sub(
+        r"([?&]?(?:api-key|api_key|key|token|access_token)=)[^&\s]+",
+        r"\1[redacted]",
+        message,
+        flags=re.IGNORECASE,
+    )
+    for secret_name in [
+        "DATA_GOV_IN_API_KEY",
+        "AGMARKNET_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "LIVE_INGEST_TOKEN",
+    ]:
+        secret_value = os.environ.get(secret_name, "").strip()
+        if secret_value:
+            message = message.replace(secret_value, "[redacted]")
+    if len(message) > 120:
+        message = message[:117].rstrip() + "..."
+    return message
+
+
 def _request_json(url: str, params: dict[str, Any], timeout: int = 12) -> dict[str, Any]:
     response = requests.get(url, params=params, timeout=timeout)
     response.raise_for_status()
@@ -277,13 +302,14 @@ def get_mandi_price_snapshot(
     try:
         payload = _request_json(f"{AGMARKNET_API_BASE}/{AGMARKNET_RESOURCE_ID}", params)
     except Exception as exc:
+        safe_error = _sanitize_live_error(exc)
         answer = (
             f"Abhi {commodity_name} ka live mandi bhav fetch nahi ho paya "
-            f"({str(exc)[:120]}). Bechne se pehle eNAM par verify karein: {ENAM_LIVE_PRICE_URL}"
+            f"({safe_error}). Bechne se pehle eNAM par verify karein: {ENAM_LIVE_PRICE_URL}"
             if farmer_hindi
             else (
                 f"I could not fetch live {commodity_name} mandi prices right now "
-                f"({str(exc)[:120]}). Please verify on eNAM before making a sale decision: "
+                f"({safe_error}). Please verify on eNAM before making a sale decision: "
                 f"{ENAM_LIVE_PRICE_URL}"
             )
         )
@@ -464,13 +490,14 @@ def get_weather_forecast(
             },
         )
     except Exception as exc:
+        safe_error = _sanitize_live_error(exc)
         answer = (
-            f"{place} ka live forecast abhi fetch nahi ho paya ({str(exc)[:120]}). "
+            f"{place} ka live forecast abhi fetch nahi ho paya ({safe_error}). "
             f"Spraying se pehle IMD/Mausam ya local agriculture advisory check karein: {IMD_URL}"
             if farmer_hindi
             else (
                 f"I could not fetch the live forecast for {place} right now "
-                f"({str(exc)[:120]}). Please check IMD/Mausam or your local agriculture "
+                f"({safe_error}). Please check IMD/Mausam or your local agriculture "
                 f"advisory before spraying: {IMD_URL}"
             )
         )

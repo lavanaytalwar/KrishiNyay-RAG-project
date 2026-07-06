@@ -295,7 +295,7 @@ demo_data/chunks/embed_meta.json
 
 When `DEMO_PUBLIC=true`, the app copies `demo_chroma_db/` to writable temp storage before Chroma opens it. This keeps the checked-in index stable and avoids SQLite read-only errors on hosted platforms.
 
-Recommended public demo environment:
+Recommended public Hugging Face Space variables:
 
 ```env
 DEMO_PUBLIC=true
@@ -303,9 +303,10 @@ ENABLE_LIVE_INGEST=false
 CHROMA_PATH=demo_chroma_db
 CHUNKS_DIR=demo_data/chunks
 LLM_PROVIDER=gemini
-GEMINI_API_KEY=...
 GEMINI_MODEL=gemini-2.5-flash-lite
 ```
+
+Add `GEMINI_API_KEY` in the Space **Secrets** section, not as a normal public variable and not in Git-tracked files. The backend reads it with `os.getenv("GEMINI_API_KEY")`; it is never needed by frontend JavaScript.
 
 Validate the packaged public demo locally:
 
@@ -313,10 +314,10 @@ Validate the packaged public demo locally:
 python validate_public_demo.py
 ```
 
-Before launch with a real Gemini key:
+Before launch, set `GEMINI_API_KEY` only in the backend process environment or in Hugging Face Space Secrets, then run:
 
 ```bash
-LLM_PROVIDER=gemini GEMINI_API_KEY=... python validate_public_demo.py --require-gemini
+python validate_public_demo.py --require-gemini
 ```
 
 Deploy/update the Hugging Face Space after logging in with `huggingface-cli login`:
@@ -325,9 +326,7 @@ Deploy/update the Hugging Face Space after logging in with `huggingface-cli logi
 python deploy_hf_space.py --repo-id lavanay1/krishinyay-ai --dry-run
 ```
 
-```bash
-GEMINI_API_KEY=... python deploy_hf_space.py --repo-id lavanay1/krishinyay-ai --require-gemini-key
-```
+If you use the deployment helper to upload secrets, set `GEMINI_API_KEY` in your local shell environment first and run `python deploy_hf_space.py --repo-id lavanay1/krishinyay-ai --require-gemini-key`. The helper uploads it as a Space Secret and prints only whether the secret is set.
 
 See `PUBLIC_DEMO.md` for the Hugging Face setup and demo script.
 
@@ -343,11 +342,10 @@ python validate_generation.py --provider ollama
 The active provider can be pinned with `LLM_PROVIDER` (`auto`, `ollama`, `gemini`, `openrouter`, `anthropic`, or `template`). The public hosted demo should use Gemini:
 
 ```bash
-export GEMINI_API_KEY=...
 export LLM_PROVIDER=gemini
-export OPENROUTER_API_KEY=...
-export ANTHROPIC_API_KEY=...
 ```
+
+For Gemini, put `GEMINI_API_KEY` in the backend environment or Hugging Face Space Secrets. Do not put it in frontend code, README snippets, notebooks, logs, prompts, or normal public Space variables.
 
 ## Phase 7 Live Data
 
@@ -372,13 +370,7 @@ Optional request fields for `/query`:
 }
 ```
 
-Mandi setup:
-
-```bash
-export DATA_GOV_IN_API_KEY=...
-# optional override if Data.gov.in changes the resource id
-export AGMARKNET_RESOURCE_ID=9ef84268-d588-465a-a308-a864a43d0070
-```
+Mandi setup: set `DATA_GOV_IN_API_KEY` or `AGMARKNET_API_KEY` only in local backend environment files or deployment secrets. If Data.gov.in changes the resource id, set `AGMARKNET_RESOURCE_ID=9ef84268-d588-465a-a308-a864a43d0070` as a normal backend variable.
 
 If the mandi API key is missing or the live API fails, the app does not invent prices. It returns `live_status`, `data_provider`, `fetched_at`, `live_data`, and official portal links so the UI can show that this was a safe dynamic fallback.
 
@@ -459,6 +451,12 @@ Run answer quality and setup readiness validation:
 ```bash
 python validate_answer_quality.py
 python validate_setup_readiness.py
+```
+
+Run security and end-to-end use-case validation:
+
+```bash
+python validate_security_usecases.py
 ```
 
 Run the full local regression suite:

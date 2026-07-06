@@ -311,6 +311,21 @@ def test_dynamic_status_and_system_info(client: TestClient) -> None:
     assert_true("Telangana" not in retrieval["answer"], "RAG meta question should not retrieve arbitrary corpus chunks")
 
 
+def test_query_rate_limit_blocks_after_15(client: TestClient) -> None:
+    app_module.reset_query_rate_limits()
+    for index in range(app_module.QUERY_RATE_LIMIT_MAX_REQUESTS):
+        response = client.post("/query", json={"question": f"am I eligible? {index}"})
+        assert_true(response.status_code == 200, f"request {index + 1} should be allowed")
+
+    blocked = client.post("/query", json={"question": "am I eligible after the limit?"})
+    assert_true(blocked.status_code == 429, f"expected 429 after limit, got {blocked.status_code}")
+    assert_true(
+        blocked.json().get("detail") == app_module.RATE_LIMIT_DETAIL,
+        "rate-limit response should use the generic public detail",
+    )
+    app_module.reset_query_rate_limits()
+
+
 def main() -> int:
     client = TestClient(app_module.app)
     tests = [
@@ -324,8 +339,11 @@ def main() -> int:
     ]
     with mocked_chain():
         for test in tests:
+            app_module.reset_query_rate_limits()
             test(client)
             print(f"✓ {test.__name__}")
+        test_query_rate_limit_blocks_after_15(client)
+        print("✓ test_query_rate_limit_blocks_after_15")
     print()
     print("OK: Phase 8 workflow validation passed")
     return 0

@@ -57,7 +57,7 @@ def main() -> int:
 
     gates = [
         Gate("setup readiness", [python, "validate_setup_readiness.py"]),
-        Gate("Python syntax", [python, "-m", "py_compile", "app.py", "rag_chain.py", "vector_store.py", "workflow.py", "live_data.py", "language_policy.py", "ocr_utils.py", "validate_corpus.py", "validate_farmer_eval.py", "validate_phase5_retrieval.py", "validate_ocr_pipeline.py", "validate_phase7_live.py", "validate_phase8_workflows.py", "validate_answer_quality.py", "validate_setup_readiness.py", "validate_public_demo.py"]),
+        Gate("Python syntax", [python, "-m", "py_compile", "app.py", "rag_chain.py", "vector_store.py", "workflow.py", "live_data.py", "language_policy.py", "ocr_utils.py", "validate_corpus.py", "validate_farmer_eval.py", "validate_phase5_retrieval.py", "validate_ocr_pipeline.py", "validate_phase7_live.py", "validate_phase8_workflows.py", "validate_answer_quality.py", "validate_setup_readiness.py", "validate_security_usecases.py", "validate_public_demo.py"]),
         Gate("public demo dry-run", [python, "validate_public_demo.py"]),
         Gate("farmer eval", [python, "validate_farmer_eval.py"]),
         Gate("farmer eval spot-check", [python, "validate_farmer_eval.py", "--spot-check"]),
@@ -66,6 +66,7 @@ def main() -> int:
         Gate("live data", [python, "validate_phase7_live.py"]),
         Gate("workflow", [python, "validate_phase8_workflows.py"]),
         Gate("answer quality", [python, "validate_answer_quality.py"]),
+        Gate("security and use-case validation", [python, "validate_security_usecases.py"]),
         Gate("corpus smoke", [python, "validate_corpus.py"]),
         Gate("frontend syntax", ["node", "--check", "web/app.js"]),
         Gate("diff whitespace", ["git", "diff", "--check"]),

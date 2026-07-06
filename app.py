@@ -3,13 +3,15 @@ import json
 import logging
 import os
 import re
+import secrets
+import threading
 import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -31,11 +33,26 @@ WEB_DIR = ROOT / "web"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s")
 log = logging.getLogger("krishinyay.app")
 
+QUERY_RATE_LIMIT_MAX_REQUESTS = 15
+QUERY_RATE_LIMIT_WINDOW_SECONDS = 6 * 60 * 60
+SESSION_COOKIE_NAME = "krishinyay_session"
+GENERIC_QUERY_ERROR = "The assistant could not process the request right now. Please try again later."
+GENERIC_GENERATION_ERROR = "Answer generation is temporarily unavailable; showing a source-grounded fallback."
+RATE_LIMIT_DETAIL = "Rate limit reached. Please try again after the 6-hour window resets."
+_RATE_LIMITS: dict[str, dict[str, Any]] = {}
+_RATE_LIMIT_LOCK = threading.Lock()
+
 app = FastAPI(
     title="KrishiNyay AI",
     description="Source-grounded RAG assistant for Indian agriculture schemes.",
     version="0.4.0",
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    log.exception("Unhandled request failure")
+    return JSONResponse(status_code=500, content={"detail": GENERIC_QUERY_ERROR})
 
 
 def env_flag(name: str) -> bool:
@@ -48,6 +65,88 @@ def demo_public_enabled() -> bool:
 
 def configured_path_label(name: str, default: str) -> str:
     return os.environ.get(name, default).strip() or default
+
+
+def _client_ip(request: Request) -> str:
+    forwarded_for = request.headers.get("x-forwarded-for", "")
+    if forwarded_for:
+        return forwarded_for.split(",", 1)[0].strip()[:128]
+    real_ip = request.headers.get("x-real-ip", "").strip()
+    if real_ip:
+        return real_ip[:128]
+    if request.client and request.client.host:
+        return request.client.host[:128]
+    return ""
+
+
+def _hash_identifier(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _session_id(request: Request, response: Response) -> str:
+    existing = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if re.fullmatch(r"[a-f0-9]{32}", existing):
+        return existing
+
+    created = secrets.token_hex(16)
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        created,
+        max_age=QUERY_RATE_LIMIT_WINDOW_SECONDS,
+        httponly=True,
+        secure=demo_public_enabled(),
+        samesite="lax",
+    )
+    return created
+
+
+def _active_bucket(identifier: str, now: float) -> dict[str, Any]:
+    bucket = _RATE_LIMITS.get(identifier)
+    if not bucket or now >= float(bucket["reset_at"]):
+        bucket = {"count": 0, "reset_at": now + QUERY_RATE_LIMIT_WINDOW_SECONDS}
+        _RATE_LIMITS[identifier] = bucket
+    return bucket
+
+
+def enforce_query_rate_limit(request: Request, response: Response) -> None:
+    session_id = _session_id(request, response)
+    identifiers = [f"session:{session_id}"]
+    ip = _client_ip(request)
+    if ip:
+        identifiers.append(f"ip:{_hash_identifier(ip)}")
+
+    now = time.time()
+    with _RATE_LIMIT_LOCK:
+        expired = [
+            key for key, bucket in _RATE_LIMITS.items()
+            if now >= float(bucket["reset_at"])
+        ]
+        for key in expired:
+            del _RATE_LIMITS[key]
+
+        blocked_reset_at = 0.0
+        buckets = []
+        for identifier in identifiers:
+            bucket = _active_bucket(identifier, now)
+            buckets.append(bucket)
+            if int(bucket["count"]) >= QUERY_RATE_LIMIT_MAX_REQUESTS:
+                blocked_reset_at = max(blocked_reset_at, float(bucket["reset_at"]))
+
+        if blocked_reset_at:
+            retry_after = max(1, int(blocked_reset_at - now))
+            raise HTTPException(
+                status_code=429,
+                detail=RATE_LIMIT_DETAIL,
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        for bucket in buckets:
+            bucket["count"] = int(bucket["count"]) + 1
+
+
+def reset_query_rate_limits() -> None:
+    with _RATE_LIMIT_LOCK:
+        _RATE_LIMITS.clear()
 
 
 class QueryRequest(BaseModel):
@@ -247,6 +346,11 @@ VALIDATION_GATES = [
         "result": "Language, evidence, source, and follow-up quality checks passed",
     },
     {
+        "name": "Security and use-case validation",
+        "command": "validate_security_usecases.py",
+        "result": "Secret redaction, public locks, route guardrails, and input validation passed",
+    },
+    {
         "name": "Setup readiness",
         "command": "validate_setup_readiness.py",
         "result": "Required local dependencies checked with clear optional setup warnings",
@@ -274,10 +378,10 @@ API_KEY_GUIDE = {
     "steps": [
         "Create or sign in to data.gov.in using Login/Register.",
         "Open the user dashboard/profile and copy the API key.",
-        "Paste it into .env as DATA_GOV_IN_API_KEY or AGMARKNET_API_KEY.",
+        "Set it only as a backend environment secret named DATA_GOV_IN_API_KEY or AGMARKNET_API_KEY.",
         "Restart the FastAPI backend and confirm /health shows mandi_api_configured=true.",
     ],
-    "env": "DATA_GOV_IN_API_KEY=your_key_here",
+    "env": "DATA_GOV_IN_API_KEY or AGMARKNET_API_KEY",
     "note": "Weather does not need a key. PM-KISAN status remains a portal route because it is farmer-specific.",
 }
 
@@ -718,6 +822,8 @@ def source_type_summary(sources: list[dict[str, Any]]) -> list[str]:
 
 def finalize_query_response(response: dict[str, Any], started_at: float) -> dict[str, Any]:
     sources = response.get("sources") or []
+    if response.get("generation_error"):
+        response["generation_error"] = GENERIC_GENERATION_ERROR
     response["latency_ms"] = round((time.perf_counter() - started_at) * 1000, 1)
     response["source_count"] = len(sources)
     response["source_types"] = source_type_summary(sources)
@@ -777,7 +883,8 @@ def health():
             "demo_ready": readiness.get("public_demo_ready", True) if demo_public_enabled() else True,
         }
     except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        log.exception("Health check failed")
+        raise HTTPException(status_code=503, detail="Backend readiness is temporarily unavailable.") from exc
 
 
 @app.get("/demo-config")
@@ -864,7 +971,8 @@ def verify_workflow_evidence(
 
 
 @app.post("/query")
-def query(payload: QueryRequest):
+def query(payload: QueryRequest, request: Request, response: Response):
+    enforce_query_rate_limit(request, response)
     started_at = time.perf_counter()
     decision = plan_query_workflow(
         payload.question,
@@ -1087,7 +1195,7 @@ def ingest(payload: IngestRequest, x_ingest_token: Optional[str] = Header(defaul
         return IngestResponse(status="indexed", doc_id=doc_id, chunks_added=len(chunks))
     except Exception as exc:
         log.exception("Live ingest failed")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Live ingest failed.") from exc
 
 
 app.mount("/assets", StaticFiles(directory=str(WEB_DIR)), name="assets")
