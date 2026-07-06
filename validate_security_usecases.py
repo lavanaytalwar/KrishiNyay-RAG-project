@@ -5,19 +5,21 @@ Comprehensive security and use-case validation for KrishiNyay.
 This gate is deterministic: it uses FastAPI TestClient, fake RAG generation,
 and mocked live-data requests so it can run in CI/local regression without
 network calls, model downloads, or Chroma writes. It focuses on the project
-trust boundaries: API schema, live ingest authorization, public-demo locks,
-secret redaction, guarded workflow routing, source metadata, and ingestion
-input validation.
+trust boundaries: API schema, rate limiting, live ingest authorization,
+public-demo locks, secret redaction, guarded workflow routing, source
+metadata, frontend/deploy secret exposure, and ingestion input validation.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any, Callable
 
@@ -236,6 +238,43 @@ def test_http_surface_and_schema_guards(client: TestClient, fake_chain: FakeChai
         assert_true(response.status_code == 422, f"invalid query payload should 422: {payload}")
 
 
+def test_query_rate_limit_and_session_cookie(client: TestClient, fake_chain: FakeChain) -> None:
+    app_module.reset_query_rate_limits()
+    for idx in range(app_module.QUERY_RATE_LIMIT_MAX_REQUESTS):
+        response = client.post(
+            "/query",
+            json={"question": f"am I eligible for a scheme {idx}?"},
+            headers={"x-forwarded-for": "203.0.113.10"},
+        )
+        assert_true(response.status_code == 200, f"query {idx} should pass before the limit")
+        if idx == 0:
+            cookie = response.headers.get("set-cookie", "")
+            assert_true(app_module.SESSION_COOKIE_NAME in cookie, "query response should set a session cookie")
+            assert_true("httponly" in cookie.lower(), "session cookie should be HttpOnly")
+            assert_true("samesite=lax" in cookie.lower(), "session cookie should use SameSite=Lax")
+
+    blocked = client.post(
+        "/query",
+        json={"question": "am I eligible for another scheme?"},
+        headers={"x-forwarded-for": "203.0.113.10"},
+    )
+    assert_true(blocked.status_code == 429, "query limit should block the next request")
+    assert_true("retry-after" in blocked.headers, "rate-limit response should expose Retry-After")
+    assert_true("6-hour window" in blocked.text, "rate-limit response should use the public-safe message")
+
+    app_module.reset_query_rate_limits()
+    with temporary_env(DEMO_PUBLIC="true"):
+        public_client = TestClient(app_module.app)
+        public_response = public_client.post(
+            "/query",
+            json={"question": "am I eligible for PM-KISAN?"},
+            headers={"x-forwarded-for": "198.51.100.25"},
+        )
+    assert_true(public_response.status_code == 200, "public-mode first query should pass")
+    public_cookie = public_response.headers.get("set-cookie", "")
+    assert_true("secure" in public_cookie.lower(), "public-mode session cookie should be Secure")
+
+
 def test_health_and_demo_config_do_not_leak_secrets(client: TestClient, fake_chain: FakeChain) -> None:
     secrets = [
         "gemini-secret-value",
@@ -441,6 +480,58 @@ def test_live_data_error_paths_redact_secrets(client: TestClient, fake_chain: Fa
     assert_true("[redacted]" in weather["answer"], "weather error should show redaction marker")
 
 
+def test_backend_error_messages_are_generic(client: TestClient, fake_chain: FakeChain) -> None:
+    secret = "backend-secret-123456"
+    original_ask = fake_chain.ask
+
+    def ask_with_generation_error(
+        question: str,
+        category: str | None = None,
+        state: str | None = None,
+        answer_language: str | None = None,
+    ) -> dict[str, Any]:
+        response = original_ask(question, category=category, state=state, answer_language=answer_language)
+        response["generation_error"] = f"GEMINI_API_KEY={secret}"
+        response["answer"] = "Source-grounded fallback answer from retrieved evidence."
+        return response
+
+    fake_chain.ask = ask_with_generation_error  # type: ignore[method-assign]
+    try:
+        with temporary_env(GEMINI_API_KEY=secret):
+            result = post_query(client, {"question": "PM-KISAN amount rule kya hai?"})
+    finally:
+        fake_chain.ask = original_ask  # type: ignore[method-assign]
+
+    assert_true(
+        result["generation_error"] == app_module.GENERIC_GENERATION_ERROR,
+        "generation errors should be replaced with generic public text",
+    )
+    assert_no_secret_leak(result, [secret])
+
+    original_get_chain = app_module.get_chain
+
+    def broken_get_chain(n_results: int = 4):
+        raise RuntimeError(f"health failure GEMINI_API_KEY={secret}")
+
+    app_module.get_chain = broken_get_chain
+    log_buffer = StringIO()
+    log_handler = logging.StreamHandler(log_buffer)
+    app_module.log.addHandler(log_handler)
+    try:
+        with temporary_env(GEMINI_API_KEY=secret):
+            health = client.get("/health")
+    finally:
+        app_module.log.removeHandler(log_handler)
+        app_module.get_chain = original_get_chain
+
+    assert_true(health.status_code == 503, "health backend failure should return 503")
+    assert_true("Backend readiness is temporarily unavailable" in health.text, "health failure should use generic detail")
+    assert_no_secret_leak(health.json(), [secret])
+    health_logs = log_buffer.getvalue()
+    assert_no_secret_leak(health_logs, [secret])
+    assert_true("[redacted]" in health_logs, "health failure logs should redact configured secret values")
+
+
 def test_ingestion_manifest_and_pdf_guards(client: TestClient, fake_chain: FakeChain) -> None:
     from ingest_manual_pdfs import reject_non_pdf, validate_item
 
@@ -525,17 +616,60 @@ def test_language_query_and_retrieval_guardrails(client: TestClient, fake_chain:
     assert_true(score > 0, "lexical score should be positive for matching terms")
 
 
+def test_frontend_and_deploy_secret_surface(client: TestClient, fake_chain: FakeChain) -> None:
+    import deploy_hf_space
+
+    root = Path(__file__).resolve().parent
+    frontend_blob = "\n".join(
+        [
+            (root / "web" / "app.js").read_text(encoding="utf-8"),
+            (root / "web" / "index.html").read_text(encoding="utf-8"),
+            (root / "web" / "styles.css").read_text(encoding="utf-8"),
+        ]
+    )
+    secret_names = [
+        "GEMINI_API_KEY",
+        "DATA_GOV_IN_API_KEY",
+        "AGMARKNET_API_KEY",
+        "OPENROUTER_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "LIVE_INGEST_TOKEN",
+    ]
+    for name in secret_names:
+        assert_true(f"{name}=" not in frontend_blob, f"{name} assignment should not appear in frontend assets")
+        assert_true(f'"{name}":' not in frontend_blob, f"{name} object value should not appear in frontend assets")
+    assert_true("sk-" not in frontend_blob, "frontend assets should not contain common API-key prefixes")
+
+    assert_true("GEMINI_API_KEY" not in deploy_hf_space.PUBLIC_VARIABLES, "Gemini key must not be a public Space variable")
+    assert_true("GEMINI_API_KEY" in deploy_hf_space.SECRET_KEYS, "Gemini key should be uploaded as a Space secret")
+    assert_true("DATA_GOV_IN_API_KEY" in deploy_hf_space.SECRET_KEYS, "Data.gov key should be uploaded as a Space secret")
+    for pattern in [".env", ".env.*", "secrets/**", "*.key", "*.pem", "krishinyay-env/**"]:
+        assert_true(pattern in deploy_hf_space.IGNORE_PATTERNS, f"deploy ignore pattern missing: {pattern}")
+
+    secret = "deploy-secret-123456"
+    with temporary_env(GEMINI_API_KEY=secret, DATA_GOV_IN_API_KEY=secret, AGMARKNET_API_KEY=secret):
+        buffer = StringIO()
+        with redirect_stdout(buffer):
+            deploy_hf_space.print_dry_run("owner/krishinyay-ai", private=False, skip_upload=True)
+    dry_run_output = buffer.getvalue()
+    assert_no_secret_leak(dry_run_output, [secret])
+    assert_true("GEMINI_API_KEY=set" in dry_run_output, "dry-run should report secret presence without value")
+
+
 def main() -> int:
     fake_chain = FakeChain()
     tests = [
         test_http_surface_and_schema_guards,
+        test_query_rate_limit_and_session_cookie,
         test_health_and_demo_config_do_not_leak_secrets,
         test_live_ingest_authorization_and_indexing,
         test_usecase_routes_cover_static_dynamic_system_and_followups,
         test_prompt_injection_and_context_tampering_do_not_bypass_router,
         test_live_data_error_paths_redact_secrets,
+        test_backend_error_messages_are_generic,
         test_ingestion_manifest_and_pdf_guards,
         test_language_query_and_retrieval_guardrails,
+        test_frontend_and_deploy_secret_surface,
     ]
     base_env = {
         "DEMO_PUBLIC": "",

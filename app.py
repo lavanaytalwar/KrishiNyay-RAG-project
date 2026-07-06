@@ -39,6 +39,14 @@ SESSION_COOKIE_NAME = "krishinyay_session"
 GENERIC_QUERY_ERROR = "The assistant could not process the request right now. Please try again later."
 GENERIC_GENERATION_ERROR = "Answer generation is temporarily unavailable; showing a source-grounded fallback."
 RATE_LIMIT_DETAIL = "Rate limit reached. Please try again after the 6-hour window resets."
+SECRET_ENV_NAMES = [
+    "GEMINI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "DATA_GOV_IN_API_KEY",
+    "AGMARKNET_API_KEY",
+    "LIVE_INGEST_TOKEN",
+]
 _RATE_LIMITS: dict[str, dict[str, Any]] = {}
 _RATE_LIMIT_LOCK = threading.Lock()
 
@@ -51,7 +59,7 @@ app = FastAPI(
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    log.exception("Unhandled request failure")
+    log.error("Unhandled request failure: %s", sanitize_exception_message(exc))
     return JSONResponse(status_code=500, content={"detail": GENERIC_QUERY_ERROR})
 
 
@@ -65,6 +73,23 @@ def demo_public_enabled() -> bool:
 
 def configured_path_label(name: str, default: str) -> str:
     return os.environ.get(name, default).strip() or default
+
+
+def sanitize_exception_message(exc: Exception) -> str:
+    message = str(exc).strip() or exc.__class__.__name__
+    message = re.sub(
+        r"([?&]?(?:api-key|api_key|key|token|access_token)=)[^&\s]+",
+        r"\1[redacted]",
+        message,
+        flags=re.IGNORECASE,
+    )
+    for secret_name in SECRET_ENV_NAMES:
+        secret_value = os.environ.get(secret_name, "").strip()
+        if secret_value:
+            message = message.replace(secret_value, "[redacted]")
+    if len(message) > 220:
+        message = message[:217].rstrip() + "..."
+    return message
 
 
 def _client_ip(request: Request) -> str:
@@ -883,7 +908,7 @@ def health():
             "demo_ready": readiness.get("public_demo_ready", True) if demo_public_enabled() else True,
         }
     except Exception as exc:
-        log.exception("Health check failed")
+        log.error("Health check failed: %s", sanitize_exception_message(exc))
         raise HTTPException(status_code=503, detail="Backend readiness is temporarily unavailable.") from exc
 
 
@@ -1194,7 +1219,7 @@ def ingest(payload: IngestRequest, x_ingest_token: Optional[str] = Header(defaul
             chain.store.chunk_records.extend(live_records)
         return IngestResponse(status="indexed", doc_id=doc_id, chunks_added=len(chunks))
     except Exception as exc:
-        log.exception("Live ingest failed")
+        log.error("Live ingest failed: %s", sanitize_exception_message(exc))
         raise HTTPException(status_code=500, detail="Live ingest failed.") from exc
 
 
