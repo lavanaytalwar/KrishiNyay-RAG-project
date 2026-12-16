@@ -202,6 +202,30 @@ def _format_price(value: Any) -> str:
         return str(value or "not reported")
 
 
+def _parse_record_date(value: Any) -> Optional[datetime]:
+    """Parse the date shapes returned by Agmarknet without guessing locale."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for pattern in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(text, pattern).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _validated_price_record(record: dict[str, Any]) -> bool:
+    """Reject malformed numeric price triples before presenting them as facts."""
+    try:
+        minimum = float(record.get("min_price"))
+        maximum = float(record.get("max_price"))
+        modal = float(record.get("modal_price"))
+    except (TypeError, ValueError):
+        return False
+    return minimum >= 0 and minimum <= modal <= maximum
+
+
 def _base_dynamic_response(
     *,
     reason: str,
@@ -211,6 +235,26 @@ def _base_dynamic_response(
     provider: str,
     live_data: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
+    fetched_at = _now_iso()
+    tool_name = "mandi" if "mandi" in reason else "weather" if "weather" in reason else reason
+    tool_status = (
+        "success"
+        if live_status == "success"
+        else "needs_input"
+        if live_status == "needs_more_input"
+        else "unavailable"
+    )
+    units: dict[str, str] = {}
+    if tool_name == "mandi":
+        units = {"min_price": "INR/quintal", "max_price": "INR/quintal", "modal_price": "INR/quintal"}
+    elif tool_name == "weather":
+        units = {
+            "current_temperature_c": "celsius",
+            "current_precipitation_mm": "millimetres",
+            "current_wind_kmh": "km/h",
+            "rain_probability_max_percent": "percent",
+            "rain_sum_mm": "millimetres",
+        }
     return {
         "mode": "dynamic_router",
         "route": "dynamic_router",
@@ -219,8 +263,19 @@ def _base_dynamic_response(
         "sources": sources,
         "live_status": live_status,
         "data_provider": provider,
-        "fetched_at": _now_iso(),
+        "fetched_at": fetched_at,
         "live_data": live_data or {},
+        "tool_result": {
+            "tool_name": tool_name,
+            "status": tool_status,
+            "provider": provider,
+            "observed_at": fetched_at,
+            "fields": live_data or {},
+            "units": units,
+            "source_urls": [source.get("url", "") for source in sources if source.get("url")],
+            "freshness_status": "fresh" if live_status == "success" else "unknown",
+            "error_code": None if live_status == "success" else live_status,
+        },
     }
 
 
@@ -398,6 +453,19 @@ def get_mandi_price_snapshot(
         )
 
     records = [_normalise_record(record) for record in payload.get("records", [])]
+    exact_records = [
+        record
+        for record in records
+        if str(record.get("commodity", "")).strip().casefold() == commodity_name.casefold()
+        and (not state_name or str(record.get("state", "")).strip().casefold() == state_name.casefold())
+    ]
+    valid_records = [record for record in exact_records if _validated_price_record(record)]
+    valid_records.sort(
+        key=lambda record: _parse_record_date(record.get("arrival_date") or record.get("date"))
+        or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+    records = valid_records
     if not records:
         state_part = f" in {state_name}" if state_name else ""
         answer = (
@@ -598,13 +666,15 @@ def get_weather_forecast(
     wind = current.get("wind_speed_10m")
     current_rain = current.get("precipitation")
 
+    rain_risk = (tomorrow_probability or 0) >= 50 or (today_probability or 0) >= 50
+    wind_risk = (wind or 0) >= 15
     spray_caution = (
         (
             "Abhi spraying avoid karein jab tak rain risk kam na ho aur hawa shaant na ho."
             if farmer_hindi
             else "Avoid spraying until the rain risk drops and wind is calm."
         )
-        if (tomorrow_probability or 0) >= 50 or (today_probability or 0) >= 50
+        if rain_risk or wind_risk
         else (
             "Spraying possible lag rahi hai, lekin chemical apply karne se pehle local advisory confirm karein."
             if farmer_hindi

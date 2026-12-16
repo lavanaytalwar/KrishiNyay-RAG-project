@@ -34,55 +34,69 @@ class FakeChain:
     llm_provider = "ollama:llama3.1:8b"
     store = FakeStore()
 
-    def ask(
+    @staticmethod
+    def _category_for(question: str) -> str:
+        normalized = question.lower()
+        if "pmfby" in normalized or "insurance" in normalized:
+            return "crop_insurance"
+        if "kcc" in normalized or "credit" in normalized or "loan" in normalized:
+            return "credit"
+        if "forest rights" in normalized or "gram sabha" in normalized:
+            return "legal_rights"
+        if "pm-kisan" in normalized or "pm kisan" in normalized:
+            return "income_support"
+        return "scheme"
+
+    def retrieve(
         self,
         question: str,
+        *,
+        n_results: int | None = None,
         category: str | None = None,
         state: str | None = None,
-        answer_language: str | None = None,
     ) -> dict[str, Any]:
+        """Return evidence only; generation is exercised by the later node."""
+
+        resolved_category = category or self._category_for(question)
+        source = {
+            "id": "mock_official_c1",
+            "chunk_id": "mock_official_c1",
+            "doc_id": "mock_official",
+            "display": "Mock official source",
+            "url": "https://example.gov.in",
+            "similarity": 0.9,
+            "vector_score": 0.9,
+            "lexical_score": 0.5,
+            "hybrid_score": 1.1,
+            "retrieval_method": "hybrid",
+            "category": resolved_category,
+            "state": state or "central",
+            "source": "mock_official",
+            "index_build_id": "phase8-test-index",
+            "text": "Mock official source text for workflow validation.",
+        }
         return {
             "question": question,
             "normalized_question": question.lower(),
-            "answer": f"Grounded {answer_language or 'unknown'} RAG answer for: {question}",
-            "sources": [
-                {
-                    "display": "Mock official source",
-                    "url": "https://example.gov.in",
-                    "similarity": 0.9,
-                    "vector_score": 0.9,
-                    "lexical_score": 0.5,
-                    "hybrid_score": 1.1,
-                    "retrieval_method": "hybrid",
-                    "category": category or "scheme",
-                    "state": state or "central",
-                    "source": "mock_official",
-                    "text": "Mock official source text for workflow validation.",
-                }
-            ],
+            "results": [source],
+            "sources": [source],
             "context": "mock context",
             "n_chunks": 1,
-            "mode": "rag",
-            "route": "rag",
-            "llm_provider": self.llm_provider,
-            "generation_status": "generated",
-            "generation_error": None,
-            "answer_language": answer_language or "unknown",
         }
 
-    def synthesize_from_evidence(
+    def generate_from_results(
         self,
         *,
         question: str,
-        evidence: str,
-        sources: list[dict],
+        results: list[dict[str, Any]],
         answer_language: str | None = None,
     ) -> dict[str, Any]:
+        assert results, "generation must receive evidence accepted by the graph"
         return {
-            "answer": evidence,
-            "sources": sources,
+            "answer": "Grounded answer using the cited official evidence.",
+            "sources": results,
             "llm_provider": self.llm_provider,
-            "generation_status": "generated_from_verified_evidence",
+            "generation_status": "generated",
             "generation_error": None,
             "answer_language": answer_language or "unknown",
         }
@@ -174,8 +188,8 @@ def test_weather_missing_location_and_follow_up(client: TestClient) -> None:
     assert_true(second["intent"] == "weather", "weather follow-up should keep weather intent")
     assert_true(second["workflow_state"] == "resumed", "weather follow-up should resume workflow")
     assert_true(second["live_status"] == "success", "weather follow-up should fetch mocked live data")
-    assert_true(second["evidence_verified"], "weather evidence should verify before synthesis")
-    assert_true(second["generation_status"] == "generated_from_verified_evidence", "weather should run evidence synthesis")
+    assert_true(second["evidence_verified"], "weather evidence should verify before direct rendering")
+    assert_true(second["generation_status"] == "router_direct", "weather should render verified tool data directly")
     assert_true(second["answer_language"] == "hinglish", "ambiguous follow-up should inherit Hinglish")
     assert_true("Jaipur ka live forecast" in second["answer"], "Hinglish weather follow-up should answer in Hinglish")
     assert_true("Spraying" in second["answer"], "Hinglish weather answer should keep farmer spraying advice")
@@ -203,7 +217,7 @@ def test_weather_language_switch_from_english_to_hinglish(client: TestClient) ->
     first = post_query(client, {"question": "Will it rain tomorrow, should I spray?"})
     assert_true(first["route"] == "workflow", "English weather without location should clarify")
     assert_true(first["answer_language"] == "english", "English weather question should set English answer language")
-    assert_true(first["answer"].startswith("I need your"), "English clarification should be in English")
+    assert_true("village, city, or district" in first["answer"], "English clarification should request a location")
 
     with mocked_request_json(fake_weather_request):
         second = post_query(
@@ -327,7 +341,6 @@ def test_query_rate_limit_blocks_after_15(client: TestClient) -> None:
 
 
 def main() -> int:
-    client = TestClient(app_module.app)
     tests = [
         test_weather_missing_location_and_follow_up,
         test_weather_language_switch_from_english_to_hinglish,
@@ -340,8 +353,10 @@ def main() -> int:
     with mocked_chain():
         for test in tests:
             app_module.reset_query_rate_limits()
+            client = TestClient(app_module.app)
             test(client)
             print(f"✓ {test.__name__}")
+        client = TestClient(app_module.app)
         test_query_rate_limit_blocks_after_15(client)
         print("✓ test_query_rate_limit_blocks_after_15")
     print()

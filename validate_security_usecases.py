@@ -85,60 +85,71 @@ class FakeChain:
     def reset(self) -> None:
         self.store = FakeStore()
 
-    def ask(
+    @staticmethod
+    def _category_for(question: str) -> str:
+        normalized = question.lower()
+        if "pmfby" in normalized or "insurance" in normalized:
+            return "crop_insurance"
+        if "kcc" in normalized or "credit" in normalized or "loan" in normalized:
+            return "credit"
+        if any(value in normalized for value in ("forest rights", "land acquisition", "gram sabha")):
+            return "legal_rights"
+        return "income_support"
+
+    def retrieve(
         self,
         question: str,
+        *,
+        n_results: int | None = None,
         category: str | None = None,
         state: str | None = None,
-        answer_language: str | None = None,
     ) -> dict[str, Any]:
+        del n_results
         long_source_text = (
             "Official PM-KISAN FAQ evidence about eligibility, amount, Aadhaar, "
             "bank details, land records, and farmer-facing scheme guidance. "
         ) * 12
+        source = {
+            "id": "pmkisan_faq_c1",
+            "chunk_id": "pmkisan_faq_c1",
+            "doc_id": "pmkisan_faq",
+            "display": "PM-KISAN Official FAQ",
+            "url": "https://pmkisan.gov.in/",
+            "similarity": 0.91,
+            "vector_score": 0.91,
+            "lexical_score": 0.7,
+            "hybrid_score": 1.2,
+            "combined_score": 1.2,
+            "retrieval_method": "hybrid",
+            "category": category or self._category_for(question),
+            "state": state or "central",
+            "source": "official_portal",
+            "doc_type": "FAQ",
+            "index_build_id": "security-test-index",
+            "text": long_source_text,
+        }
         return {
             "question": question,
             "normalized_question": question.lower(),
-            "answer_language": answer_language or "english",
-            "answer": f"Grounded answer using official evidence for: {question}",
-            "sources": [
-                {
-                    "display": "PM-KISAN Official FAQ",
-                    "url": "https://pmkisan.gov.in/",
-                    "similarity": 0.91,
-                    "vector_score": 0.91,
-                    "lexical_score": 0.7,
-                    "hybrid_score": 1.2,
-                    "retrieval_method": "hybrid",
-                    "category": category or "income_support",
-                    "state": state or "central",
-                    "source": "official_portal",
-                    "doc_type": "FAQ",
-                    "text": long_source_text,
-                }
-            ],
+            "results": [source],
+            "sources": [source],
             "context": "mock official context",
             "n_chunks": 1,
-            "mode": "rag",
-            "route": "rag",
-            "llm_provider": self.llm_provider,
-            "generation_status": "generated",
-            "generation_error": None,
         }
 
-    def synthesize_from_evidence(
+    def generate_from_results(
         self,
         *,
         question: str,
-        evidence: str,
-        sources: list[dict[str, Any]],
+        results: list[dict[str, Any]],
         answer_language: str | None = None,
     ) -> dict[str, Any]:
+        assert results, "generation must receive verified evidence"
         return {
-            "answer": evidence,
-            "sources": sources,
+            "answer": f"Grounded answer using official evidence for: {question}",
+            "sources": results,
             "llm_provider": self.llm_provider,
-            "generation_status": "generated_from_verified_evidence",
+            "generation_status": "generated",
             "generation_error": None,
             "answer_language": answer_language or "english",
         }
@@ -482,25 +493,18 @@ def test_live_data_error_paths_redact_secrets(client: TestClient, fake_chain: Fa
 
 def test_backend_error_messages_are_generic(client: TestClient, fake_chain: FakeChain) -> None:
     secret = "backend-secret-123456"
-    original_ask = fake_chain.ask
+    original_generate = fake_chain.generate_from_results
 
-    def ask_with_generation_error(
-        question: str,
-        category: str | None = None,
-        state: str | None = None,
-        answer_language: str | None = None,
-    ) -> dict[str, Any]:
-        response = original_ask(question, category=category, state=state, answer_language=answer_language)
-        response["generation_error"] = f"GEMINI_API_KEY={secret}"
-        response["answer"] = "Source-grounded fallback answer from retrieved evidence."
-        return response
+    def generation_failure(**kwargs: Any) -> dict[str, Any]:
+        del kwargs
+        raise RuntimeError(f"GEMINI_API_KEY={secret}")
 
-    fake_chain.ask = ask_with_generation_error  # type: ignore[method-assign]
+    fake_chain.generate_from_results = generation_failure  # type: ignore[method-assign]
     try:
         with temporary_env(GEMINI_API_KEY=secret):
             result = post_query(client, {"question": "PM-KISAN amount rule kya hai?"})
     finally:
-        fake_chain.ask = original_ask  # type: ignore[method-assign]
+        fake_chain.generate_from_results = original_generate  # type: ignore[method-assign]
 
     assert_true(
         result["generation_error"] == app_module.GENERIC_GENERATION_ERROR,

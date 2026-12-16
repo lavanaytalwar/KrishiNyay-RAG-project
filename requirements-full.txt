@@ -1,6 +1,7 @@
 aiohappyeyeballs==2.6.1
 aiohttp==3.13.5
 aiosignal==1.4.0
+aiosqlite==0.21.0
 alabaster==0.7.16
 annotated-doc==0.0.4
 annotated-types==0.7.0
@@ -63,6 +64,10 @@ langchain-community==0.3.31
 langchain-core==0.3.86
 langchain-text-splitters==0.3.11
 langsmith==0.4.37
+langgraph==0.2.66
+langgraph-checkpoint==2.1.2
+langgraph-checkpoint-sqlite==2.0.7
+langgraph-sdk==0.1.74
 lxml==6.1.1
 markdown-it-py==3.0.0
 MarkupSafe==3.0.3
@@ -84,6 +89,7 @@ opentelemetry-proto==1.41.1
 opentelemetry-sdk==1.41.1
 opentelemetry-semantic-conventions==0.62b1
 orjson==3.11.5
+ormsgpack==1.11.0
 overrides==7.7.0
 packaging==25.0
 pandas==2.3.3

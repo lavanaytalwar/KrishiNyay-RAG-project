@@ -69,8 +69,13 @@ def format_context(results: list[dict]) -> str:
     parts = []
     for i, r in enumerate(results, 1):
         source_label = r.get("display") or r.get("source", "Unknown")
+        location = ""
+        if r.get("page") not in (None, ""):
+            location = f", page {r['page']}"
+        elif r.get("section"):
+            location = f", section {r['section']}"
         parts.append(
-            f"[Source {i}: {source_label}]\n{r['text']}"
+            f"[Evidence ev_{i}: {source_label}{location}]\n{r['text']}"
         )
     return "\n\n---\n\n".join(parts)
 
@@ -223,7 +228,11 @@ def _call_ollama(prompt: str, model: str = "llama3.1:8b") -> str:
     return answer
 
 
-def _template_answer(question: str, results: list[dict]) -> str:
+def _template_answer(
+    question: str,
+    results: list[dict],
+    answer_language: Optional[str] = None,
+) -> str:
     """
     No-LLM fallback: construct answer directly from top chunk.
     Proves retrieval works even without a running LLM.
@@ -233,11 +242,50 @@ def _template_answer(question: str, results: list[dict]) -> str:
     top     = results[0]
     source  = top.get("display") or top.get("source", "")
     excerpt = top["text"][:400].strip()
+    resolved_language = detect_answer_language(question, fallback=answer_language)
+    if resolved_language == "hinglish":
+        return (
+            f"Official source {source} mein yeh jankari mili:\n\n"
+            f"{excerpt}\n\n"
+            "Is extract ko official source se verify karein. [ev_1]"
+        )
     return (
-        f"[Retrieved from: {source}]\n\n"
+        f"Official source: {source}\n\n"
         f"{excerpt}\n\n"
-        f"(Template answer — plug in Ollama or Anthropic API for full LLM generation)"
+        "Verify this extract against the linked official source. [ev_1]"
     )
+
+
+def _source_payload(results: list[dict]) -> list[dict]:
+    """Return stable evidence metadata used by the API and citation validator."""
+    payload = []
+    for index, result in enumerate(results, 1):
+        chunk_id = str(result.get("id") or f"retrieved_chunk_{index}")
+        build_id = str(result.get("index_build_id") or result.get("build_id") or "legacy_v1")
+        combined_score = result.get("hybrid_score", result.get("similarity", 0.0))
+        payload.append({
+            "evidence_id": f"ev_{index}",
+            "id": chunk_id,
+            "chunk_id": chunk_id,
+            "doc_id": result.get("doc_id") or result.get("source") or chunk_id,
+            "display": result.get("display", ""),
+            "url": result.get("url", ""),
+            "similarity": result.get("similarity"),
+            "vector_score": result.get("vector_score", result.get("similarity", 0.0)),
+            "lexical_score": result.get("lexical_score", 0.0),
+            "hybrid_score": combined_score,
+            "combined_score": combined_score,
+            "retrieval_method": result.get("retrieval_method", "vector"),
+            "category": result.get("category", ""),
+            "state": result.get("state", ""),
+            "source": result.get("source", ""),
+            "doc_type": result.get("doc_type", ""),
+            "page": result.get("page") or None,
+            "section": result.get("section") or None,
+            "index_build_id": build_id,
+            "text": result.get("text", ""),
+        })
+    return payload
 
 
 def _choose_llm():
@@ -337,6 +385,118 @@ class RAGChain:
         self.llm_provider, self.llm_fn = _choose_llm()
         log.info(f"RAGChain ready (n_results={n_results})")
 
+    def retrieve(
+        self,
+        question: str,
+        *,
+        n_results: Optional[int] = None,
+        category: Optional[str] = None,
+        state: Optional[str] = None,
+    ) -> dict:
+        """Retrieve evidence without generating an answer.
+
+        Phase 1 calls this as a dedicated graph node so an evidence gate can
+        accept, clarify, or abstain before any LLM invocation.
+        """
+        normalized_question = normalize_query(question)
+        results = self.store.query(
+            normalized_question,
+            n=n_results or self.n_results,
+            category=category,
+            state=state,
+        )
+        return {
+            "question": question,
+            "normalized_question": normalized_question,
+            "results": results,
+            "sources": _source_payload(results),
+            "context": format_context(results),
+            "n_chunks": len(results),
+        }
+
+    def generate_from_results(
+        self,
+        *,
+        question: str,
+        results: list[dict],
+        answer_language: Optional[str] = None,
+    ) -> dict:
+        """Generate from evidence that has already passed the graph gate."""
+        context = format_context(results)
+        sources = _source_payload(results)
+        resolved_answer_language = detect_answer_language(question, fallback=answer_language)
+        answer_language_instruction = prompt_language_instruction(resolved_answer_language)
+        prompt = RAG_PROMPT_TEMPLATE.format(
+            system=SYSTEM_PROMPT,
+            context=context,
+            question=question,
+            answer_language=answer_language_instruction,
+        )
+
+        generation_status = "template_fallback"
+        generation_error = None
+        if self.llm_fn:
+            try:
+                answer = self.llm_fn(prompt)
+                generation_status = "generated"
+                if requires_english_answer(resolved_answer_language) and not _answer_looks_english(answer):
+                    answer = _template_answer(question, results, resolved_answer_language)
+                    generation_status = "language_validation_fallback"
+                    generation_error = "Generated answer failed deterministic language validation."
+            except Exception as exc:
+                generation_error = GENERIC_GENERATION_ERROR
+                log.warning(
+                    "LLM call failed for provider %s (%s) — using evidence extract",
+                    self.llm_provider,
+                    exc.__class__.__name__,
+                )
+                answer = _template_answer(question, results, resolved_answer_language)
+        else:
+            generation_error = "No LLM backend configured."
+            answer = _template_answer(question, results, resolved_answer_language)
+
+        citations = [
+            {
+                "citation_id": f"cite_{index}",
+                "evidence_id": source["evidence_id"],
+                "label": source.get("display") or source.get("source") or "Official source",
+                "source_url": source.get("url", ""),
+                "page": source.get("page"),
+                "section": source.get("section") or None,
+            }
+            for index, source in enumerate(sources, 1)
+        ]
+        citation_ids = [citation["citation_id"] for citation in citations]
+        return {
+            "question": question,
+            "answer_language": resolved_answer_language,
+            "answer": answer,
+            "sources": sources,
+            "context": context,
+            "n_chunks": len(results),
+            "mode": "rag",
+            "route": "rag",
+            "llm_provider": self.llm_provider,
+            "generation_status": generation_status,
+            "generation_error": generation_error,
+            "structured_answer": {
+                "summary": answer,
+                "summary_citation_ids": citation_ids,
+                "steps": [],
+                "eligibility": [],
+                "documents": [],
+                "warnings": [],
+                "next_action": {
+                    "text": "Verify the cited official sources before acting.",
+                    "citation_ids": citation_ids[:1],
+                } if citation_ids else None,
+                "citations": citations,
+                "answer_language": resolved_answer_language,
+                "answer_kind": "generated",
+            },
+            "citations": citations,
+        }
+
     def ask(
         self,
         question: str,
@@ -349,108 +509,25 @@ class RAGChain:
         Full RAG pipeline: retrieve → build prompt → generate.
         Returns dict with: answer, sources, context, question
         """
-        normalized_question = normalize_query(question)
-
-        # 1. Retrieve relevant chunks
-        results = self.store.query(
-            normalized_question,
-            n=self.n_results,
+        retrieval = self.retrieve(
+            question,
             category=category,
             state=state,
         )
+        results = retrieval["results"]
 
         if verbose:
             log.info(f"\nQuery: {question}")
             for i, r in enumerate(results, 1):
                 log.info(f"  [{i}] {r['display']} (sim={r['similarity']}) — {r['text'][:80]}...")
 
-        # 2. Build context
-        context = format_context(results)
-
-        # 3. Build prompt
-        resolved_answer_language = detect_answer_language(question, fallback=answer_language)
-        answer_language_instruction = prompt_language_instruction(resolved_answer_language)
-        prompt = RAG_PROMPT_TEMPLATE.format(
-            system=SYSTEM_PROMPT,
-            context=context,
+        response = self.generate_from_results(
             question=question,
-            answer_language=answer_language_instruction,
+            results=results,
+            answer_language=answer_language,
         )
-
-        # 4. Generate answer
-        generation_status = "template_fallback"
-        generation_error = None
-        if self.llm_fn:
-            try:
-                answer = self.llm_fn(prompt)
-                generation_status = "generated"
-                if requires_english_answer(resolved_answer_language) and not _answer_looks_english(answer):
-                    retry_prompt = (
-                        f"{prompt}\n\n"
-                        "IMPORTANT: Answer in English only. Do not use Hindi or Devanagari. "
-                        "Give the final answer now in concise farmer-facing English."
-                    )
-                    answer = self.llm_fn(retry_prompt)
-                    generation_status = "generated_after_language_retry"
-            except Exception as exc:
-                if self.llm_provider.startswith("ollama:"):
-                    try:
-                        time.sleep(float(os.environ.get("OLLAMA_RETRY_DELAY", "1.5")))
-                        answer = self.llm_fn(prompt)
-                        generation_status = "generated_after_retry"
-                    except Exception as retry_exc:
-                        generation_error = GENERIC_GENERATION_ERROR
-                        log.warning(
-                            "LLM call failed after retry for provider %s (%s) — using template fallback",
-                            self.llm_provider,
-                            retry_exc.__class__.__name__,
-                        )
-                        answer = _template_answer(question, results)
-                else:
-                    generation_error = GENERIC_GENERATION_ERROR
-                    log.warning(
-                        "LLM call failed for provider %s (%s) — using template fallback",
-                        self.llm_provider,
-                        exc.__class__.__name__,
-                    )
-                    answer = _template_answer(question, results)
-        else:
-            generation_error = "No LLM backend configured."
-            answer = _template_answer(question, results)
-
-        if generation_status == "template_fallback" and not generation_error and self.llm_fn:
-            generation_error = "The configured model did not generate an answer."
-
-        # 5. Return structured response
-        return {
-            "question": question,
-            "normalized_question": normalized_question,
-            "answer_language": resolved_answer_language,
-            "answer":   answer,
-            "sources":  [
-                {
-                    "display": r["display"],
-                    "url": r["url"],
-                    "similarity": r["similarity"],
-                    "vector_score": r.get("vector_score", r.get("similarity", 0.0)),
-                    "lexical_score": r.get("lexical_score", 0.0),
-                    "hybrid_score": r.get("hybrid_score", r.get("similarity", 0.0)),
-                    "retrieval_method": r.get("retrieval_method", "vector"),
-                    "category": r.get("category", ""),
-                    "state": r.get("state", ""),
-                    "source": r.get("source", ""),
-                    "text": r.get("text", ""),
-                }
-                for r in results
-            ],
-            "context":  context,
-            "n_chunks": len(results),
-            "mode":     "rag",
-            "route":    "rag",
-            "llm_provider": self.llm_provider,
-            "generation_status": generation_status,
-            "generation_error": generation_error,
-        }
+        response["normalized_question"] = retrieval["normalized_question"]
+        return response
 
     def synthesize_from_evidence(
         self,
