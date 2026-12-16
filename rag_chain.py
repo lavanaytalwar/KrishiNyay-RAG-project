@@ -228,6 +228,21 @@ def _call_ollama(prompt: str, model: str = "llama3.1:8b") -> str:
     return answer
 
 
+def _clip_excerpt(text: str, limit: int) -> str:
+    """Shorten an extract at a sentence or word boundary instead of mid-word."""
+    text = str(text or "").strip()
+    if len(text) <= limit:
+        return text
+    clipped = text[:limit]
+    sentence_end = max(clipped.rfind(". "), clipped.rfind(".\n"))
+    if sentence_end >= limit * 0.6:
+        return clipped[: sentence_end + 1]
+    word_end = clipped.rfind(" ")
+    if word_end > 0:
+        clipped = clipped[:word_end]
+    return clipped.rstrip(" ,;:") + "…"
+
+
 def _template_answer(
     question: str,
     results: list[dict],
@@ -241,7 +256,7 @@ def _template_answer(
         return "Maafi kijiye, is sawaal ka jawab hamari knowledge base mein nahi mila."
     top     = results[0]
     source  = top.get("display") or top.get("source", "")
-    excerpt = top["text"][:400].strip()
+    excerpt = _clip_excerpt(top["text"], 400)
     resolved_language = detect_answer_language(question, fallback=answer_language)
     if resolved_language == "hinglish":
         return (

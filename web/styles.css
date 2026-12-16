@@ -1500,11 +1500,19 @@ h3 {
     white-space: nowrap;
   }
 
+  /* On phones the conversation grows with the page instead of scrolling inside
+     a short box; the sticky composer stays at the bottom of the screen. */
   .messages {
     min-height: 104px;
-    max-height: 54vh;
+    max-height: none;
+    overflow-y: visible;
     padding: var(--space-4);
     gap: var(--space-4);
+  }
+
+  .message,
+  .messages > * {
+    scroll-margin-bottom: 190px;
   }
 
   .message {

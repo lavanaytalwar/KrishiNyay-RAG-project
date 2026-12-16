@@ -86,6 +86,7 @@ const COPY = {
     nextAction: "Sabse agla step",
     liveData: "Current live details",
     observedAt: "Data time",
+    reportDate: "Report ki tareekh",
     freshness: "Freshness",
     officialSources: "Official sources",
     openOfficial: "Official source kholein",
@@ -214,6 +215,7 @@ const COPY = {
     nextAction: "Immediate next action",
     liveData: "Current live details",
     observedAt: "Data time",
+    reportDate: "Report date",
     freshness: "Freshness",
     officialSources: "Official sources",
     openOfficial: "Open official source",
@@ -395,7 +397,7 @@ function formatDate(value) {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
-  return new Intl.DateTimeFormat(state.language === "hinglish" ? "hi-IN" : "en-IN", {
+  return new Intl.DateTimeFormat("en-IN", {
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
@@ -430,6 +432,11 @@ function humanizeKey(key) {
     modal_price: state.language === "hinglish" ? "Aam bhav" : "Modal price",
     max_price: state.language === "hinglish" ? "Maximum bhav" : "Maximum price",
     price_date: state.language === "hinglish" ? "Bhav ki date" : "Price date",
+    reported_price: state.language === "hinglish" ? "Reported bhav" : "Reported price",
+    arrival_date: state.language === "hinglish" ? "Report ki tareekh" : "Report date",
+    variety: state.language === "hinglish" ? "Kism" : "Variety",
+    state: state.language === "hinglish" ? "Rajya" : "State",
+    source_url: state.language === "hinglish" ? "Official report" : "Official report",
   };
   if (labels[key]) return labels[key];
   return String(key)
@@ -554,19 +561,39 @@ function appendAnswerSection(parent, titleKey, items, className = "") {
   }
 }
 
+// Internal bookkeeping fields that farmers do not need to read.
+const HIDDEN_LIVE_FIELDS = new Set(["age_days", "is_today", "records_returned", "status"]);
+
+function formatPrice(value, unit) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return formatValue(value);
+  const perUnit = String(unit || "").replace(/^rs\.?\s*\/\s*/i, "").trim();
+  return `₹${amount.toLocaleString("en-IN")}${perUnit ? ` / ${perUnit.toLowerCase()}` : ""}`;
+}
+
 function appendLiveData(parent, toolResult, fetchedAt) {
   if (!toolResult || !toolResult.fields || Object.keys(toolResult.fields).length === 0) return;
+  const fields = toolResult.fields;
   const section = element("section", "live-facts");
   const head = element("div", "live-facts-head");
-  head.append(element("h3", "", t("liveData")), element("span", "freshness-pill", `${t("freshness")}: ${toolResult.freshness_status || "unknown"}`));
+  // An older dated report shows its date rather than a "fresh" badge.
+  const pillText = fields.is_today === false && fields.arrival_date
+    ? `${t("reportDate")}: ${fields.arrival_date}`
+    : `${t("freshness")}: ${toolResult.freshness_status || "unknown"}`;
+  head.append(element("h3", "", t("liveData")), element("span", "freshness-pill", pillText));
   section.append(head);
 
   const grid = element("dl", "fact-grid");
-  Object.entries(toolResult.fields).forEach(([key, rawValue]) => {
+  Object.entries(fields).forEach(([key, rawValue]) => {
+    if (HIDDEN_LIVE_FIELDS.has(key) || key === "price_unit" && fields.reported_price !== undefined) return;
+    if (Array.isArray(rawValue) && rawValue.length === 0) return;
+    if (key === "report_url" && fields.source_url) return;
     const item = element("div", "fact-item");
     item.append(element("dt", "", humanizeKey(key)));
     const url = key.endsWith("url") ? safeExternalUrl(rawValue) : null;
-    const value = url ? element("a", "fact-link", t("openOfficial")) : element("dd", "", formatValue(rawValue));
+    const value = url
+      ? element("a", "fact-link", t("openOfficial"))
+      : element("dd", "", key === "reported_price" ? formatPrice(rawValue, fields.price_unit) : formatValue(rawValue));
     if (url) {
       value.href = url;
       value.target = "_blank";
@@ -576,7 +603,7 @@ function appendLiveData(parent, toolResult, fetchedAt) {
       item.append(wrapper);
     } else {
       const unit = toolResult.units?.[key];
-      if (unit && value.textContent !== "—") value.textContent = `${value.textContent} ${unit}`;
+      if (unit && key !== "reported_price" && value.textContent !== "—") value.textContent = `${value.textContent} ${unit}`;
       item.append(value);
     }
     grid.append(item);
@@ -706,7 +733,7 @@ function addAssistantResponse(data) {
   appendAnswerSection(bubble, "nextSteps", structured.steps, "steps-section");
   if (structured.next_action?.text) appendAnswerSection(bubble, "nextAction", [structured.next_action], "next-action-section");
   appendAnswerSection(bubble, "warnings", structured.warnings, "warning-section");
-  appendLiveData(bubble, data.tool_result, data.fetched_at);
+  if (kind !== "clarification") appendLiveData(bubble, data.tool_result, data.fetched_at);
   if (kind === "clarification") appendClarificationSuggestions(bubble, data.missing_fields);
   appendSources(bubble, data);
   appendTechnicalTrace(bubble, data);
