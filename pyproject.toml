@@ -27,6 +27,8 @@ dependencies = [
   "prometheus-client>=0.20,<1",
   "prometheus-fastapi-instrumentator>=7,<8",
   "httpx>=0.28,<1",
+  "langgraph==0.2.66",
+  "langgraph-checkpoint-sqlite==2.0.7",
   "torch==2.8.0"
 ]
 
