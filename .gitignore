@@ -54,3 +54,4 @@ work/
 models/
 .vercel
 .env*
+!.env.example
