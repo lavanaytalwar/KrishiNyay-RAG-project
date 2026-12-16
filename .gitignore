@@ -52,3 +52,5 @@ work/
 # Deployment state and generated embedding model
 .vercel/
 models/
+.vercel
+.env*
