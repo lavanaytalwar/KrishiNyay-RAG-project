@@ -1,100 +1,49 @@
-# KrishiNyay AI Public Demo
+# KrishiNyay AI on Render
 
-This guide is for showing KrishiNyay AI as an unlisted public demo.
+This is the supported public-demo deployment path. It uses Render's native
+Python runtime, the packaged retrieval index, and Gemini for grounded answer
+generation. Docker is not required for this path.
 
-## Demo Stack
+## Deployment Configuration
 
-- Hosting: Hugging Face Spaces Docker
-- Backend: FastAPI
-- Frontend: static HTML/CSS/JS served by FastAPI
-- Retrieval: full packaged Chroma index
-- Embeddings: MiniLM, 384 dimensions
-- Hybrid search: MiniLM vector retrieval plus lexical scoring
-- Public generation: Gemini
-- Local backup generation: Ollama `llama3.1:8b`
-- Public ingest: disabled
-
-## Required Public Demo Configuration
-
-Set these as normal Hugging Face Space variables:
+`render.yaml` creates one free web service in the Singapore region with these
+runtime settings:
 
 ```env
 DEMO_PUBLIC=true
 ENABLE_LIVE_INGEST=false
 CHROMA_PATH=demo_chroma_db
+CHROMA_RUNTIME_PATH=/tmp/krishinyay-chroma
 CHUNKS_DIR=demo_data/chunks
+WORKFLOW_DB_PATH=/tmp/krishinyay-workflow.sqlite3
 LLM_PROVIDER=gemini
-GEMINI_MODEL=gemini-2.5-flash-lite
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-Set `GEMINI_API_KEY` as a Hugging Face Space Secret. Do not set it as a public Space variable, commit it to Git, or expose it through frontend code.
+`GEMINI_API_KEY` is declared with `sync: false`. Enter it in Render's secret
+environment-variable prompt or service dashboard. Never put the value in
+`render.yaml`, `.env.example`, frontend code, logs, or Git.
 
-Optional live mandi prices use `DATA_GOV_IN_API_KEY` or `AGMARKNET_API_KEY`; set either one as a Space Secret if live mandi lookup is needed.
+Optional live mandi prices use `DATA_GOV_IN_API_KEY` or `AGMARKNET_API_KEY`.
+Weather uses Open-Meteo without a key and links to IMD/Mausam for verification.
 
-Weather does not require a key. It uses Open-Meteo with IMD/Mausam shown for official verification.
+## Deploy
 
-## Hugging Face Spaces Setup
+1. Push the repository to the Git provider connected to Render.
+2. In Render, create a new Blueprint and select this repository.
+3. Confirm the `krishinyay-ai` free service in the Singapore region.
+4. Enter `GEMINI_API_KEY` when Render asks for the unsynced secret.
+5. Apply the Blueprint and wait for the `/health` check to pass.
+6. Open the generated `onrender.com` URL.
 
-Use a Docker Space.
+Render runs:
 
-Recommended Space settings:
-
-```yaml
-sdk: docker
-app_port: 7860
+```text
+Build: pip install -r requirements.txt
+Start: uvicorn app:app --host 0.0.0.0 --port $PORT --workers 1
 ```
 
-Set secrets in the Hugging Face Space settings, not in Git:
-
-- `GEMINI_API_KEY`
-- optional `DATA_GOV_IN_API_KEY`
-- optional `AGMARKNET_API_KEY`
-
-The included Dockerfile starts:
-
-```bash
-uvicorn app:app --host 0.0.0.0 --port ${PORT:-7860}
-```
-
-If you are logged in locally with `huggingface-cli login`, the helper can create/update the Space and upload this repo:
-
-Dry-run first without network side effects:
-
-```bash
-krishinyay-env/bin/python deploy_hf_space.py \
-  --repo-id lavanay1/krishinyay-ai \
-  --dry-run
-```
-
-Deploy with Gemini configured:
-
-```bash
-krishinyay-env/bin/python deploy_hf_space.py \
-  --repo-id lavanay1/krishinyay-ai \
-  --require-gemini-key
-```
-
-Run that command only after `GEMINI_API_KEY` is present in the local backend environment. The helper uploads it as a Space Secret and prints only whether it is set.
-
-The helper sets these public Space variables automatically:
-
-```env
-DEMO_PUBLIC=true
-ENABLE_LIVE_INGEST=false
-CHROMA_PATH=demo_chroma_db
-CHUNKS_DIR=demo_data/chunks
-LLM_PROVIDER=gemini
-GEMINI_MODEL=gemini-2.5-flash-lite
-HF_HUB_OFFLINE=0
-TRANSFORMERS_OFFLINE=0
-```
-
-It only sets secrets that are present in the local environment and never prints secret values.
-
-The public demo ships the Chroma index and chunk files, but lets the Space download
-the MiniLM model at startup unless you explicitly bundle a local model cache.
-
-The public demo relies on these packaged artifacts:
+The packaged retrieval artifacts must remain in the deployed repository:
 
 ```text
 demo_chroma_db/
@@ -102,87 +51,63 @@ demo_data/chunks/all_chunks.jsonl
 demo_data/chunks/embed_meta.json
 ```
 
-Do not delete them from the public demo branch.
+Public mode copies Chroma to `/tmp` before opening it, so the checked-in index
+is not modified. The SQLite conversation file also lives under `/tmp`.
 
-At runtime, public mode copies `demo_chroma_db/` to writable temp storage before opening Chroma. This avoids dirtying checked-in index files and prevents SQLite read-only errors on hosts where the app bundle is not writable.
+## Validate Before Deployment
 
-## Validation
-
-Local dry-run without a Gemini key:
-
-```bash
-PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache krishinyay-env/bin/python validate_public_demo.py
-```
-
-Launch validation with Gemini:
+Run the local-safe public configuration test:
 
 ```bash
-PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache LLM_PROVIDER=gemini krishinyay-env/bin/python validate_public_demo.py --require-gemini
+PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache \
+  krishinyay-env/bin/python validate_public_demo.py
 ```
 
-Run the launch validation only in a backend shell where `GEMINI_API_KEY` is already set, or after configuring the deployed Space Secret.
-
-Full local regression:
+When `GEMINI_API_KEY` is present only in the backend shell, run the launch gate:
 
 ```bash
-PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache krishinyay-env/bin/python run_regression_suite.py
-node --check web/app.js
-git diff --check
+PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache \
+  krishinyay-env/bin/python validate_public_demo.py --require-gemini
 ```
 
-## 5-Minute Farmer Demo Script
+Then run the full offline-compatible regression suite:
 
-1. Open the Home page.
-2. Explain: “KrishiNyay is a farmer-facing RAG assistant using official/public sources.”
-3. Click or ask:
-   ```text
-   PM-KISAN mein kitna paisa milta hai?
-   ```
-4. Show the answer, retrieved source cards, and route trace.
-5. Ask:
-   ```text
-   Land acquisition mein farmer ke rights kya hain?
-   ```
-6. Show legal-rights routing and citations.
-7. Ask:
-   ```text
-   Kal baarish hogi kya, spraying karu?
-   ```
-8. The app should ask for location.
-9. Reply:
-   ```text
-   Jaipur
-   ```
-10. Show live weather routing, spraying advice, and source/tool metadata.
+```bash
+PYTHONPYCACHEPREFIX=/private/tmp/krishinyay_pycache \
+  krishinyay-env/bin/python run_regression_suite.py --skip-generation
+```
 
-## 3-Minute Technical Demo Script
+## Verify the Deployed URL
 
-1. Open the System page.
-2. Show:
-   - full Chroma index count;
-   - MiniLM embedding backend and dimension;
-   - lexical chunk count;
-   - Gemini provider status;
-   - public ingest disabled;
-   - validation/readiness status.
-3. Open a chat answer’s route trace.
-4. Explain:
-   ```text
-   MiniLM retrieves evidence. Lexical scoring boosts exact scheme/source matches.
-   The workflow chooses static RAG or a live tool. Gemini writes the final answer
-   only from verified retrieved/live evidence.
-   ```
+- `/health` reports `demo_public=true`, `public_demo_ready=true`, and
+  `llm_provider=gemini`.
+- A PM-KISAN question returns a cited static RAG answer.
+- A weather question asks for location and continues on the next turn.
+- A mandi question returns live data when a key is configured, or safe official
+  portal guidance when it is not.
+- New Chat clears the current server-side conversation.
+- `POST /ingest` returns HTTP 403.
+- The Gemini key does not appear in HTML, JavaScript, logs, or JSON responses.
 
-## Expected Fallbacks
+## Free-Service Limitations
 
-- Missing Gemini key: `/health` should show the demo is not public-launch ready.
-- Missing mandi key: mandi route should show safe official-portal guidance.
-- Weather failure: the app should advise checking IMD/Mausam or local advisory.
-- Public ingest attempt: `/ingest` should return `403`.
+Render's free filesystem is temporary. Conversations can reset after the
+service sleeps, restarts, or redeploys; this is acceptable for this college
+demo and no external database is required. Free services can also cold-start
+after being idle, so open the URL a few minutes before demonstrating it.
 
-## Public Safety Rules
+The frontend warns users not to enter Aadhaar, bank, phone, or other personal
+details. Important scheme decisions should still be checked on the linked
+official portal.
 
-- Do not expose API keys in frontend or API responses.
-- Do not enable live ingest on the public Space.
-- Do not ask users to enter private beneficiary IDs in the public demo.
-- Treat answers as guidance and always link users back to official portals.
+## Local Backup
+
+If the hosted service is unavailable, run the same app locally:
+
+```bash
+export WORKFLOW_DB_PATH=data/workflow_checkpoints.sqlite3
+uvicorn app:app --host 0.0.0.0 --port 8000
+```
+
+Open `http://localhost:8000`. Without Gemini or Ollama, the evidence-grounded
+template fallback remains available.

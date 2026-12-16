@@ -1,334 +1,281 @@
 <!doctype html>
-<html lang="en">
+<html lang="hi-Latn">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>KrishiNyay AI</title>
-    <link rel="stylesheet" href="/assets/styles.css?v=phase12-hardening" />
+    <meta name="theme-color" content="#1f6b45" />
+    <meta
+      name="description"
+      content="KrishiNyay AI — sarkari yojana, fasal bima, KCC, mandi bhav aur mausam ke liye source-grounded farmer assistant."
+    />
+    <title>KrishiNyay AI — Farmer Assistant</title>
+    <link rel="icon" type="image/png" href="/assets/brand-icon.png" />
+    <link rel="stylesheet" href="/assets/styles.css?v=2026-12-16-ui" />
   </head>
   <body>
-    <div class="app-shell">
-      <aside class="sidebar">
-        <a class="brand" href="#home" data-route="home">
-          <span class="brand-mark">
-            <img src="/assets/brand-icon.png" alt="" />
-          </span>
+    <a class="skip-link" href="#mainContent" data-i18n="skipLink">Seedha main content par jaayein</a>
+
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="#chat" data-route="chat" aria-label="KrishiNyay AI chat">
+          <img src="/assets/brand-icon.png" alt="" width="48" height="48" />
           <span>
             <strong>KrishiNyay AI</strong>
-            <small>Farmer RAG assistant</small>
+            <small data-i18n="brandTagline">Kisano ka jaankari saathi</small>
           </span>
         </a>
 
-        <nav class="nav-list" aria-label="Main navigation">
-          <a href="#home" data-route="home" class="nav-item active">Home</a>
-          <a href="#chat" data-route="chat" class="nav-item">Chat</a>
-          <a href="#knowledge" data-route="knowledge" class="nav-item">Sources</a>
-          <a href="#ingest" data-route="ingest" class="nav-item">Ingest</a>
-          <a href="#system" data-route="system" class="nav-item">System</a>
-        </nav>
-
-        <div class="sidebar-card">
-          <span class="sticky-badge badge-green">Grounded RAG</span>
-          <span class="sticky-badge badge-yellow">250 Eval Qs</span>
-          <span class="sticky-badge badge-blue">Hybrid + OCR</span>
-          <span class="sticky-badge badge-pink">Live APIs</span>
+        <div class="header-actions">
+          <div class="language-switch" role="group" aria-label="Interface language">
+            <button type="button" data-language="hinglish" aria-pressed="true">Hinglish</button>
+            <button type="button" data-language="english" aria-pressed="false">English</button>
+          </div>
+          <nav class="primary-nav" aria-label="Primary navigation">
+            <a href="#chat" data-route="chat" data-i18n="chatNav">Sawaal poochhein</a>
+            <a href="#about" data-route="about" data-i18n="aboutNav" aria-label="Technical / About">Technical / About</a>
+          </nav>
         </div>
-      </aside>
+      </div>
+    </header>
 
-      <main class="main">
-        <header class="topbar">
-          <div>
-            <p class="eyebrow">KrishiNyay AI</p>
-            <h1 id="pageTitle">A source-grounded farmer assistant for Indian schemes.</h1>
-          </div>
-          <div class="status-strip" id="statusStrip">
-            <span class="sticky-badge badge-gray">Checking system</span>
-          </div>
-        </header>
-
-        <section class="page active" id="page-home" aria-labelledby="landingTitle">
-          <div class="landing-hero">
-            <div class="landing-copy">
-              <div class="hero-badges">
-                <span class="sticky-badge badge-green">Guarded Workflow</span>
-                <span class="sticky-badge badge-yellow">250 Eval Checks</span>
-                <span class="sticky-badge badge-blue">Government Sources</span>
-              </div>
-              <h2 id="landingTitle">KrishiNyay AI explains schemes with citations instead of guesses.</h2>
-              <p>
-                The app now combines a 250-question farmer eval set, hybrid MiniLM
-                retrieval, OCR-ready PDF ingestion, Gemini/Ollama answer generation,
-                live-data routing, answer-quality gates, and production-readiness checks.
+    <main id="mainContent" class="main-content">
+      <section class="page chat-page active" id="page-chat" aria-labelledby="chatTitle">
+        <div class="chat-shell">
+          <div class="welcome-block">
+            <div class="welcome-copy">
+              <span class="service-kicker" data-i18n="serviceKicker">Sarkari sources se verified jaankari</span>
+              <h1 id="chatTitle" tabindex="-1" data-i18n="chatTitle">Namaste! Aaj aapko kis baat ki jaankari chahiye?</h1>
+              <p data-i18n="chatIntro">
+                Yojana, fasal bima, KCC, mandi bhav ya mausam ke baare mein Hindi, Hinglish ya English mein poochhein.
               </p>
-              <div class="checklist-block">
-                <h3>Public demo mode</h3>
-                <p>
-                  The hosted demo is read-only: full Chroma retrieval stays enabled,
-                  but public document ingest is locked to prevent index poisoning.
-                </p>
-              </div>
-              <div class="landing-actions">
-                <a class="primary-link" href="#chat" data-route="chat">Open Chat</a>
-                <a class="secondary-link" href="#knowledge" data-route="knowledge">View Source Checks</a>
-              </div>
-              <div class="metric-grid" aria-label="Public demo prompts">
-                <button class="test-card" data-question="PM-KISAN mein kitna paisa milta hai?">
-                  <span class="sticky-badge badge-yellow">RAG</span>
-                  PM-KISAN amount
-                </button>
-                <button class="test-card" data-question="Land acquisition mein farmer ke rights kya hain?">
-                  <span class="sticky-badge badge-blue">Legal</span>
-                  Land rights
-                </button>
-                <button class="test-card" data-question="Kal baarish hogi kya, spraying karu?">
-                  <span class="sticky-badge badge-green">Live</span>
-                  Weather follow-up
-                </button>
-              </div>
-              <div class="hero-widget-row" aria-label="Project motion widgets">
-                <div class="animation-card large" data-motion-slot="hero" data-animation="farmer-ai">
-                  <div class="motion-farmer-ai">
-                    <div class="sun-orb"></div>
-                    <div class="field-lines"><span></span><span></span><span></span></div>
-                    <div class="farmer-avatar">
-                      <span class="turban"></span>
-                      <span class="face"></span>
-                      <span class="moustache"></span>
-                      <span class="body"></span>
-                      <span class="scarf"></span>
-                    </div>
-                    <div class="phone-card">
-                      <strong>AI</strong>
-                      <span></span><span></span><span></span>
-                    </div>
-                    <div class="holo-chip chip-one">Scheme</div>
-                    <div class="holo-chip chip-two">PMFBY</div>
-                    <div class="holo-chip chip-three">KCC</div>
-                  </div>
-                </div>
-                <div class="animation-card small" data-motion-slot="rag-flow" data-animation="rag-flow">
-                  <div class="animation-fallback flow-lines">
-                    <span>Language</span>
-                    <i></i>
-                    <span>Verify</span>
-                    <i></i>
-                    <span>Synthesize</span>
-                  </div>
-                </div>
-              </div>
-              <div class="phase-grid" id="phaseGrid" aria-label="Completed project phases">
-                <div class="empty-state">Loading phase status...</div>
-              </div>
-              <div class="recent-phase-grid" id="recentPhaseGrid" aria-label="Recent phase highlights">
-                <div class="empty-state">Loading recent Phase 4–7 highlights...</div>
-              </div>
+            </div>
+            <div class="trust-note" aria-label="Service promise">
+              <span class="trust-icon" aria-hidden="true">✓</span>
+              <p data-i18n="trustNote">Jawab ke saath official source aur live data ka samay bhi dikhaya jayega.</p>
             </div>
           </div>
 
-          <div class="explain-grid">
-            <article class="explain-card">
-              <div class="animation-slot" data-motion-slot="router" data-animation="router">
-                <div class="motion-router">
-                  <span class="router-core"></span>
-                  <span class="router-node node-live">Live</span>
-                  <span class="router-node node-rag">RAG</span>
-                  <span class="router-node node-safe">Safe</span>
-                </div>
-              </div>
-              <span class="sticky-badge badge-pink">Router</span>
-              <h3>Dynamic questions are intercepted first.</h3>
-              <p>Status, instalment, mandi-price, and weather questions go to live-source flows instead of stale RAG chunks.</p>
-            </article>
-            <article class="explain-card">
-              <div class="animation-slot" data-motion-slot="retrieval" data-animation="retrieval">
-                <div class="animation-fallback orbit-notes">
-                  <span></span><span></span><span></span>
-                </div>
-              </div>
-              <span class="sticky-badge badge-blue">Retrieval</span>
-              <h3>Static scheme questions use hybrid retrieval.</h3>
-              <p>MiniLM semantic search stays primary while lexical scoring improves exact scheme/source matches.</p>
-            </article>
-            <article class="explain-card">
-              <div class="animation-slot" data-motion-slot="sources" data-animation="sources">
-                <div class="animation-fallback source-stack">
-                  <span></span><span></span><span></span>
-                </div>
-              </div>
-              <span class="sticky-badge badge-green">Citations</span>
-              <h3>Answers show workflow evidence and status.</h3>
-              <p>The chat page shows language, planner, tool, verifier, synthesis, source chunks, and provider metadata.</p>
-            </article>
-          </div>
-        </section>
-
-        <section class="page" id="page-chat" aria-labelledby="chatTitle">
-          <div class="chat-grid">
-            <section class="panel chat-panel">
-              <div class="panel-head">
-                <div>
-                  <h2 id="chatTitle">Farmer Chat</h2>
-                <p>Ask in Hindi, Hinglish, or English. The trace shows language, route, verifier, and field preview.</p>
-                </div>
-                <span class="sticky-badge badge-yellow" id="modeBadge">Ready</span>
-              </div>
-
-              <div class="examples" id="examples">
-                <button>PM-KISAN mein kitne paise milte hain?</button>
-                <button>PMFBY mein kharif premium kitna hota hai?</button>
-                <button>Mera PM-KISAN status kya hai?</button>
-                <button>Maharashtra Namo Shetkari se kitna milta hai?</button>
-              </div>
-
-              <div class="messages" id="messages" aria-live="polite">
-                <article class="message assistant">
-                  <div class="avatar">AI</div>
-                  <div class="bubble">
-                    <p>Namaste. Ask a scheme, crop insurance, credit, or land-rights question. I will show the retrieved government chunks on the right.</p>
-                  </div>
-                </article>
-              </div>
-
-              <form class="composer" id="queryForm">
-                <textarea id="questionInput" rows="2" placeholder="Type your question..."></textarea>
-                <button type="submit" id="sendButton">Ask</button>
-              </form>
-            </section>
-
-            <aside class="panel source-panel">
-              <div class="panel-head">
-                <div>
-                  <h2>Retrieved Sources</h2>
-                  <p>Chunks, live evidence, verifier state, and field-ready preview for the latest answer.</p>
-                </div>
-                <span class="sticky-badge badge-blue" id="sourceCount">0 chunks</span>
-              </div>
-              <div class="route-trace" id="routeTrace">
-                <span class="sticky-badge badge-gray">No query yet</span>
-                <p>Ask a question to see whether the backend used static RAG or the dynamic live-data router.</p>
-              </div>
-              <div class="source-list" id="sourceList">
-                <div class="empty-state">Sources will appear after your first RAG answer.</div>
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        <section class="page" id="page-knowledge" aria-labelledby="knowledgeTitle">
-          <div class="panel">
-            <div class="panel-head">
+          <section class="conversation-card" aria-labelledby="conversationTitle">
+            <header class="conversation-head">
               <div>
-                <h2 id="knowledgeTitle">Knowledge Surface</h2>
-                <p>Use these checks to show recruiters what the system retrieves.</p>
+                <h2 id="conversationTitle" data-i18n="conversationTitle">Aapki baatcheet</h2>
+                <p id="conversationStatus" role="status" data-i18n="conversationReady">Sawaal likhein — hum pehle source check karenge.</p>
               </div>
-              <span class="sticky-badge badge-green">Source-first UI</span>
-            </div>
-            <div class="metric-grid">
-              <button class="test-card" data-question="PM-KISAN ka helpline number kya hai?">
-                <span class="sticky-badge badge-yellow">FAQ</span>
-                PM-KISAN helpline
-              </button>
-              <button class="test-card" data-question="Kisan Credit Card ke liye kaise apply karein?">
-                <span class="sticky-badge badge-blue">Scheme</span>
-                KCC application
-              </button>
-              <button class="test-card" data-question="Fasal bima ka premium kitna hota hai kharif crops ke liye?">
-                <span class="sticky-badge badge-pink">Guidelines</span>
-                PMFBY premium
-              </button>
-              <button class="test-card" data-question="Maharashtra mein farmers ko kya extra scheme milti hai?">
-                <span class="sticky-badge badge-green">State</span>
-                Maharashtra support
-              </button>
-              <button class="test-card" data-question="Mera PM-KISAN beneficiary status kya hai?">
-                <span class="sticky-badge badge-pink">Live</span>
-                PM-KISAN status router
-              </button>
-              <button class="test-card" data-question="Aaj soybean ka mandi bhav kya hai?">
-                <span class="sticky-badge badge-blue">Market</span>
-                Mandi live router
-              </button>
-              <button class="test-card" data-question="Kal Pune mein baarish hogi kya, spraying karu?">
-                <span class="sticky-badge badge-green">Weather</span>
-                Live weather advisory
-              </button>
-            </div>
-            <div class="validation-grid" id="validationGrid" aria-label="Validation gates">
-              <div class="empty-state">Loading validation gates...</div>
-            </div>
-          </div>
-        </section>
+              <button class="new-chat-button" id="newChatButton" type="button" data-i18n="newChat">Nayi chat</button>
+            </header>
 
-        <section class="page" id="page-ingest" aria-labelledby="ingestTitle">
-          <div class="panel wide-panel">
-            <div class="panel-head">
-              <div>
-                <h2 id="ingestTitle">Live Document Ingest</h2>
-                <p>Add a small document to ChromaDB without rebuilding the full corpus.</p>
-              </div>
-              <span class="sticky-badge badge-pink">Live index</span>
-            </div>
+            <div
+              class="messages"
+              id="messages"
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions"
+              aria-busy="false"
+            ></div>
 
-            <form class="ingest-form" id="ingestForm">
-              <label>
-                Title
-                <input id="ingestTitleInput" required minlength="2" placeholder="New scheme circular" />
-              </label>
-              <label>
-                URL
-                <input id="ingestUrlInput" placeholder="https://official-source.gov.in/..." />
-              </label>
-              <label>
-                Admin token
-                <input id="ingestTokenInput" type="password" autocomplete="off" placeholder="Optional LIVE_INGEST_TOKEN" />
-              </label>
-              <div class="form-row">
-                <label>
-                  Category
-                  <input id="ingestCategoryInput" value="scheme" />
-                </label>
-                <label>
-                  State
-                  <input id="ingestStateInput" value="central" />
-                </label>
-                <label>
-                  Doc type
-                  <input id="ingestDocTypeInput" value="Guidelines" />
-                </label>
+            <form class="composer" id="queryForm">
+              <label for="questionInput" data-i18n="questionLabel">Apna sawaal likhein</label>
+              <div class="composer-row">
+                <textarea
+                  id="questionInput"
+                  name="question"
+                  rows="2"
+                  minlength="2"
+                  maxlength="1000"
+                  required
+                  enterkeyhint="send"
+                  data-i18n-placeholder="questionPlaceholder"
+                  placeholder="Jaise: PM-KISAN ke liye kaun eligible hai?"
+                ></textarea>
+                <button type="submit" id="sendButton">
+                  <span data-i18n="askButton">Poochhein</span>
+                  <span aria-hidden="true">→</span>
+                </button>
               </div>
-              <label>
-                Document text
-                <textarea id="ingestTextInput" required minlength="40" rows="8" placeholder="Paste cleaned government text here..."></textarea>
-              </label>
-              <button type="submit">Index Document</button>
-              <p class="form-note" id="ingestResult">Live ingest is disabled unless ENABLE_LIVE_INGEST=true.</p>
+              <p class="composer-help" data-i18n="composerHelp">Enter se bhejein · Shift + Enter se nayi line</p>
+              <p class="privacy-notice" data-i18n="privacyNotice">
+                Privacy: Aadhaar, bank, phone ya doosri personal details yahan na likhein.
+              </p>
             </form>
-          </div>
-        </section>
+          </section>
 
-        <section class="page" id="page-system" aria-labelledby="systemTitle">
-          <div class="panel">
-            <div class="panel-head">
+          <section class="quick-section" aria-labelledby="quickTitle">
+            <div class="section-heading compact-heading">
               <div>
-                <h2 id="systemTitle">System Health</h2>
-                <p>Deployment readiness and active backend mode.</p>
+                <p class="eyebrow" data-i18n="quickEyebrow">Jaldi shuru karein</p>
+                <h2 id="quickTitle" data-i18n="quickTitle">Aam sawaal</h2>
               </div>
-              <button class="ghost-button" id="refreshHealth">Refresh</button>
+            </div>
+            <div class="quick-actions" id="quickActions"></div>
+          </section>
+
+          <p class="service-disclaimer" data-i18n="disclaimer">
+            Zaroori faisla lene se pehle linked official portal par latest rules dobara check karein.
+          </p>
+        </div>
+      </section>
+
+      <section class="page about-page" id="page-about" aria-labelledby="aboutTitle" hidden>
+        <div class="about-shell">
+          <div class="about-hero">
+            <div>
+              <a class="back-link" href="#chat" data-route="chat" data-i18n="backToChat">← Chat par wapas</a>
+              <p class="eyebrow" data-i18n="aboutEyebrow">College project · Technical details</p>
+              <h1 id="aboutTitle" tabindex="-1" data-i18n="aboutTitle">KrishiNyay kaise bharosemand jawab banata hai</h1>
+              <p data-i18n="aboutIntro">
+                Farmer ke liye interface simple hai; reviewer ke liye workflow, retrieval, validation aur runtime details yahan ek jagah hain.
+              </p>
+            </div>
+            <button class="refresh-button" id="refreshTechnical" type="button" data-i18n="refreshTechnical">Details refresh karein</button>
+          </div>
+
+          <section class="technical-section" aria-labelledby="howTitle">
+            <div class="section-heading">
+              <p class="eyebrow" data-i18n="howEyebrow">Evidence-first design</p>
+              <h2 id="howTitle" data-i18n="howTitle">Ek sawaal ka safar</h2>
+              <p data-i18n="howIntro">System current data aur document-based jaankari ko alag rakhta hai.</p>
+            </div>
+            <ol class="flow-grid">
+              <li>
+                <span>1</span>
+                <strong data-i18n="flowUnderstandTitle">Sawaal samjho</strong>
+                <p data-i18n="flowUnderstandText">Language, intent aur zaroori details identify hoti hain.</p>
+              </li>
+              <li>
+                <span>2</span>
+                <strong data-i18n="flowRouteTitle">Sahi raasta chuno</strong>
+                <p data-i18n="flowRouteText">Static scheme RAG ya allowlisted weather, mandi aur PM-KISAN flow.</p>
+              </li>
+              <li>
+                <span>3</span>
+                <strong data-i18n="flowVerifyTitle">Evidence verify karo</strong>
+                <p data-i18n="flowVerifyText">Source type, relevance, freshness aur numeric claims check hote hain.</p>
+              </li>
+              <li>
+                <span>4</span>
+                <strong data-i18n="flowAnswerTitle">Saaf jawab do</strong>
+                <p data-i18n="flowAnswerText">Accepted evidence ke baad citation ke saath answer banta hai.</p>
+              </li>
+            </ol>
+          </section>
+
+          <section class="technical-section" aria-labelledby="trustTitle">
+            <div class="section-heading">
+              <p class="eyebrow" data-i18n="trustEyebrow">Trust and safety</p>
+              <h2 id="trustTitle" data-i18n="trustTitle">Source aur conversation policy</h2>
+            </div>
+            <div class="principle-grid">
+              <article>
+                <span aria-hidden="true">📄</span>
+                <h3 data-i18n="staticTitle">Static RAG</h3>
+                <p data-i18n="staticText">Government documents par hybrid MiniLM + lexical retrieval, page aur section provenance ke saath.</p>
+              </article>
+              <article>
+                <span aria-hidden="true">☁</span>
+                <h3 data-i18n="liveTitle">Live data</h3>
+                <p data-i18n="liveText">Weather aur mandi numbers verified tool output se seedhe dikhte hain; LLM unhe rewrite nahi karta.</p>
+              </article>
+              <article>
+                <span aria-hidden="true">🔒</span>
+                <h3 data-i18n="stateTitle">Server-owned state</h3>
+                <p data-i18n="stateText">Typed LangGraph state local SQLite mein rehta hai; browser workflow state control nahi kar sakta.</p>
+              </article>
+            </div>
+          </section>
+
+          <section class="technical-section" aria-labelledby="roadmapTitle">
+            <div class="section-heading">
+              <p class="eyebrow" data-i18n="roadmapEyebrow">Three-phase roadmap</p>
+              <h2 id="roadmapTitle" data-i18n="roadmapTitle">Project progress</h2>
+            </div>
+            <div class="roadmap-grid" id="roadmapGrid"></div>
+          </section>
+
+          <section class="technical-section" aria-labelledby="resultsTitle">
+            <div class="section-heading split-heading">
+              <div>
+                <p class="eyebrow" data-i18n="resultsEyebrow">Measured validation</p>
+                <h2 id="resultsTitle" data-i18n="resultsTitle">Evaluation aur quality gates</h2>
+              </div>
+              <span class="load-state" id="technicalLoadState" role="status" data-i18n="technicalWaiting">Page kholne par load hoga</span>
+            </div>
+            <div class="metrics-grid" id="metricsGrid">
+              <p class="empty-note" data-i18n="technicalWaiting">Page kholne par load hoga</p>
+            </div>
+            <details class="validation-details">
+              <summary data-i18n="showValidation">Saare validation gates dekhein</summary>
+              <div class="validation-list" id="validationList"></div>
+            </details>
+          </section>
+
+          <section class="technical-section" aria-labelledby="runtimeTitle">
+            <div class="section-heading">
+              <p class="eyebrow" data-i18n="runtimeEyebrow">Local runtime</p>
+              <h2 id="runtimeTitle" data-i18n="runtimeTitle">System health aur configuration</h2>
             </div>
             <div class="health-grid" id="healthGrid">
-              <div class="empty-state">Loading system state...</div>
+              <p class="empty-note" data-i18n="technicalWaiting">Page kholne par load hoga</p>
             </div>
-            <div class="api-key-guide" id="apiKeyGuide">
-              <div class="empty-state">Loading API key setup guidance...</div>
+            <div class="limitations-grid">
+              <article>
+                <h3 data-i18n="limitationsTitle">Current limitations</h3>
+                <ul id="limitationsList"></ul>
+              </article>
+              <article>
+                <h3 data-i18n="apiTitle">Optional live API setup</h3>
+                <div id="apiGuide"></div>
+              </article>
             </div>
-            <div class="demo-checklist" id="demoChecklist">
-              <div class="empty-state">Loading remaining work...</div>
-            </div>
-          </div>
-        </section>
-      </main>
-    </div>
+          </section>
 
-    <script src="/assets/app.js?v=phase12-hardening"></script>
+          <section class="admin-section" id="adminSection" hidden>
+            <details id="adminPanel">
+              <summary data-i18n="adminSummary">Local admin: official document ingest</summary>
+              <div class="admin-content">
+                <p data-i18n="adminIntro">Sirf trusted local setup mein cleaned official text ko index karein.</p>
+                <form class="ingest-form" id="ingestForm">
+                  <label>
+                    <span data-i18n="ingestTitleLabel">Document title</span>
+                    <input id="ingestTitleInput" required minlength="2" maxlength="140" />
+                  </label>
+                  <label>
+                    <span data-i18n="ingestUrlLabel">Official URL</span>
+                    <input id="ingestUrlInput" type="url" inputmode="url" />
+                  </label>
+                  <label>
+                    <span data-i18n="ingestTokenLabel">Admin token</span>
+                    <input id="ingestTokenInput" type="password" autocomplete="off" />
+                  </label>
+                  <div class="form-row">
+                    <label>
+                      <span data-i18n="categoryLabel">Category</span>
+                      <input id="ingestCategoryInput" value="scheme" />
+                    </label>
+                    <label>
+                      <span data-i18n="stateLabel">State</span>
+                      <input id="ingestStateInput" value="central" />
+                    </label>
+                    <label>
+                      <span data-i18n="docTypeLabel">Document type</span>
+                      <input id="ingestDocTypeInput" value="Guidelines" />
+                    </label>
+                  </div>
+                  <label>
+                    <span data-i18n="documentTextLabel">Cleaned document text</span>
+                    <textarea id="ingestTextInput" required minlength="40" rows="8"></textarea>
+                  </label>
+                  <button type="submit" id="ingestButton" data-i18n="indexDocument">Document index karein</button>
+                  <p class="form-note" id="ingestResult" role="status" data-i18n="ingestUnavailable">
+                    Configuration check hone ke baad local ingest status dikhega.
+                  </p>
+                </form>
+              </div>
+            </details>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <script src="/assets/app.js?v=2026-12-16-ui" defer></script>
   </body>
 </html>

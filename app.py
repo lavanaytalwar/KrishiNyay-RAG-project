@@ -1,3 +1,4 @@
+import atexit
 import hashlib
 import json
 import logging
@@ -6,15 +7,23 @@ import re
 import secrets
 import threading
 import time
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
+from uuid import UUID
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from dotenv import load_dotenv
 
+load_dotenv(Path(__file__).resolve().parent / ".env", override=False)
+
+# ---------- Prometheus ----------
+from prometheus_fastapi_instrumentator import Instrumentator
+from prometheus_client import Counter, Histogram
 from live_data import (
     get_mandi_price_snapshot,
     get_weather_forecast,
@@ -24,7 +33,17 @@ from language_policy import detect_answer_language, is_hinglish_language, normal
 from ocr_utils import check_ocr_dependencies
 from query_utils import canonical_for_routing
 from rag_chain import RAGChain
-from workflow import plan_query_workflow
+from workflow_graph import WorkflowGraphRuntime, canonical_conversation_id, create_workflow_runtime
+from workflow_models import (
+    AnswerKind,
+    GraphState,
+    IntentName,
+    QueryGraphRequest,
+    TaskTransition,
+    WorkflowSlots,
+    WorkflowStatus,
+)
+from workflow_registry import build_routing_decision, get_intent_spec
 
 
 ROOT = Path(__file__).resolve().parent
@@ -33,6 +52,38 @@ WEB_DIR = ROOT / "web"
 logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s")
 log = logging.getLogger("krishinyay.app")
 
+# ---------- Custom Prometheus Metrics ----------
+# ---------- Custom Prometheus Metrics ----------
+
+REQUEST_COUNTER = Counter(
+    "krishinyay_requests_total",
+    "Total requests received by the query endpoint",
+)
+
+QUERY_COUNTER = Counter(
+    "krishinyay_queries_total",
+    "Total farmer queries processed",
+)
+
+RAG_COUNTER = Counter(
+    "krishinyay_rag_queries_total",
+    "Queries routed to the RAG workflow",
+)
+
+LIVE_COUNTER = Counter(
+    "krishinyay_live_queries_total",
+    "Queries routed to live APIs",
+)
+
+GEMINI_COUNTER = Counter(
+    "krishinyay_gemini_calls_total",
+    "Generation calls made using Gemini",
+)
+
+QUERY_LATENCY = Histogram(
+    "krishinyay_query_latency_seconds",
+    "Time spent processing farmer queries",
+)
 QUERY_RATE_LIMIT_MAX_REQUESTS = 15
 QUERY_RATE_LIMIT_WINDOW_SECONDS = 6 * 60 * 60
 SESSION_COOKIE_NAME = "krishinyay_session"
@@ -55,7 +106,8 @@ app = FastAPI(
     description="Source-grounded RAG assistant for Indian agriculture schemes.",
     version="0.4.0",
 )
-
+# ---------- Enable Prometheus Metrics ----------
+Instrumentator().instrument(app).expose(app)
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -133,7 +185,7 @@ def _active_bucket(identifier: str, now: float) -> dict[str, Any]:
     return bucket
 
 
-def enforce_query_rate_limit(request: Request, response: Response) -> None:
+def enforce_query_rate_limit(request: Request, response: Response) -> str:
     session_id = _session_id(request, response)
     identifiers = [f"session:{session_id}"]
     ip = _client_ip(request)
@@ -167,6 +219,7 @@ def enforce_query_rate_limit(request: Request, response: Response) -> None:
 
         for bucket in buckets:
             bucket["count"] = int(bucket["count"]) + 1
+    return session_id
 
 
 def reset_query_rate_limits() -> None:
@@ -176,15 +229,44 @@ def reset_query_rate_limits() -> None:
 
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=2, max_length=1000)
-    conversation_id: Optional[str] = None
-    workflow_context: Optional[dict[str, Any]] = None
-    category: Optional[str] = None
-    state: Optional[str] = None
-    location: Optional[str] = None
-    commodity: Optional[str] = None
-    district: Optional[str] = None
-    market: Optional[str] = None
+    conversation_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    workflow_context: Optional[dict[str, Any]] = Field(
+        default=None,
+        deprecated=True,
+        description="Deprecated and ignored; workflow state is owned by the server checkpoint.",
+    )
+    category: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    state: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    location: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    commodity: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    district: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    market: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    scheme: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    crop: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    season: Optional[str] = Field(default=None, min_length=1, max_length=40)
     n_results: int = Field(default=4, ge=1, le=8)
+
+    @field_validator(
+        "conversation_id",
+        "category",
+        "state",
+        "location",
+        "commodity",
+        "district",
+        "market",
+        "scheme",
+        "crop",
+        "season",
+        mode="before",
+    )
+    @classmethod
+    def validate_optional_text(cls, value: Any) -> Any:
+        if value is None or not isinstance(value, str):
+            return value
+        cleaned = re.sub(r"\s+", " ", value).strip()
+        if any(ord(character) < 32 or ord(character) == 127 for character in cleaned):
+            raise ValueError("field contains control characters")
+        return cleaned
 
 
 class IngestRequest(BaseModel):
@@ -322,14 +404,46 @@ RECENT_CAPABILITIES = [
         "summary": "Weather uses live forecasts; mandi prices use Agmarknet when configured and otherwise return safe official-portal fallback.",
     },
     {
-        "phase": "Phase 8",
-        "title": "Guarded workflow",
-        "metric": "Language → route → verify → synthesize",
-        "summary": "The workflow sets answer language per turn, routes to allowlisted tools, verifies evidence, then synthesizes the final answer.",
+        "phase": "Roadmap Phase 1",
+        "title": "Evidence-first LangGraph",
+        "metric": "50/50 held-out · 28/28 graph",
+        "summary": "Typed routing, server-owned SQLite state, evidence-before-generation, deterministic live answers, citations, claim checks, and node traces are enforced in code.",
+    },
+    {
+        "phase": "Roadmap Phase 2",
+        "title": "Farmer-first frontend",
+        "metric": "Hinglish-first · mobile-first",
+        "summary": "Chat is the default surface, citations and live freshness stay close to each answer, and detailed architecture is consolidated on one secondary Technical/About page.",
+    },
+    {
+        "phase": "Roadmap Phase 3",
+        "title": "Public Render deployment",
+        "metric": "Render · Gemini",
+        "summary": "The native Python deployment keeps public ingest disabled, stores the Gemini key only on the backend, and retains the local Uvicorn path as a fallback.",
     },
 ]
 
 VALIDATION_GATES = [
+    {
+        "name": "Phase 2 farmer-first frontend",
+        "command": "validate_phase2_frontend.py",
+        "result": "Bilingual IA, safe DOM rendering, conversation deletion, public ingest hiding, responsive layout, and accessibility contracts passed",
+    },
+    {
+        "name": "Phase 1 typed foundations",
+        "command": "validate_phase1_foundations.py",
+        "result": "Strict models, registry, serialization, and trust-boundary checks passed",
+    },
+    {
+        "name": "Phase 1 held-out policy",
+        "command": "validate_phase1_evidence_workflow.py",
+        "result": "50/50 routing, state, evidence, citation, failure, and injection cases passed",
+    },
+    {
+        "name": "Phase 1 graph and SQLite",
+        "command": "validate_phase1_graph.py",
+        "result": "28/28 topology, restart, isolation, trace, cancel, and serializer checks passed",
+    },
     {
         "name": "Farmer eval dataset",
         "command": "validate_farmer_eval.py",
@@ -411,11 +525,11 @@ API_KEY_GUIDE = {
 }
 
 PUBLIC_DEMO_FLOW = [
-    "Open Home and show the farmer-first prompt buttons.",
+    "Open Chat and show the farmer-first prompt buttons.",
     "Ask a PM-KISAN amount question and show official-source RAG evidence.",
-    "Ask a land acquisition rights question and show legal-source routing.",
+    "Ask a mandi-price question and show live data or safe official-portal fallback.",
     "Ask 'Kal baarish hogi kya, spraying karu?' and provide Jaipur when asked.",
-    "Open System to show MiniLM, Chroma, hybrid retrieval, Gemini, and validation readiness.",
+    "Open Technical/About to show MiniLM, Chroma, LangGraph, Gemini, and validation readiness.",
 ]
 
 DEMO_QUESTIONS = [
@@ -480,59 +594,10 @@ MOTION_SLOTS = [
 ]
 
 
-DYNAMIC_PATTERNS = {
-    "pmkisan_status": [
-        r"\b(status|beneficiary status|registration status|naam|name|list|rejected|rejection|check)\b",
-        r"\b(pm[\s-]?kisan|kisan)\b",
-    ],
-    "installment": [
-        r"\b(kist|installment|instalment|payment status|kab aayegi|kab aaegi|credited)\b",
-        r"\b(pm[\s-]?kisan)\b",
-    ],
-    "mandi_price": [
-        r"\b(price|bhav|mandi|rate|aaj ka bhav|market)\b",
-        r"\b(gehu|wheat|rice|dhan|paddy|cotton|soybean|soyabean|onion|potato|commodity)\b",
-    ],
-    "weather": [
-        r"\b(weather|rain|baarish|barish|paus|mausam|temperature|forecast|spray|spraying)\b",
-        r"\b(today|tomorrow|kal|aaj|parso|forecast|spray|spraying|temperature|paus)\b",
-    ],
-}
-
-
-SYSTEM_INFO_PATTERNS = [
-    r"\b(which|what)\s+(model|llm)\s+(is this|are you using|are you)\b",
-    r"\b(model|llm)\s+(name|provider)\b",
-    r"\b(which|what)\s+ai\s+model\b",
-    r"\b(is this|are you using)\s+(ollama|llama|claude|gemini|openrouter)\b",
-    r"\bwhich\s+provider\b",
-    r"\bhow\b.*\b(retrieve|retrieval|rag|chunks?)\b",
-    r"\b(retrieve|retrieval)\b.*\b(rag|chunks?)\b",
-    r"\bhow\b.*\brag\b.*\b(work|works|working)\b",
-    r"\b(minilm|hybrid retrieval|lexical retrieval|vector search|chroma)\b",
-]
-
-AGRICULTURE_MODEL_CONTEXT = [
-    "yield",
-    "pmfby",
-    "fasal",
-    "bima",
-    "crop",
-    "scheme",
-    "insurance",
-    "estimation",
-]
-
-
-def _matches_all(question: str, patterns: list[str]) -> bool:
-    return all(re.search(pattern, question, flags=re.I) for pattern in patterns)
-
-
 def route_system_query(question: str) -> Optional[dict]:
     normalized = canonical_for_routing(question)
-    if not any(re.search(pattern, normalized, flags=re.I) for pattern in SYSTEM_INFO_PATTERNS):
-        return None
-    if any(term in normalized for term in AGRICULTURE_MODEL_CONTEXT):
+    decision = build_routing_decision(question)
+    if decision.effective_intent != IntentName.SYSTEM_INFO:
         return None
 
     chain = get_chain(4)
@@ -605,14 +670,20 @@ def route_dynamic_query(
     market: Optional[str] = None,
     answer_language: Optional[str] = None,
 ) -> Optional[dict]:
-    normalized = canonical_for_routing(question)
     resolved_answer_language = normalise_answer_language(answer_language) or detect_answer_language(question)
     farmer_hindi = is_hinglish_language(resolved_answer_language)
+    decision = build_routing_decision(
+        question,
+        hints=WorkflowSlots(
+            state=state,
+            location=location,
+            commodity=commodity,
+            district=district,
+            market=market,
+        ),
+    )
 
-    if re.search(r"\b(pmfby|fasal bima|crop insurance)\b", normalized, flags=re.I):
-        return None
-
-    if _matches_all(normalized, DYNAMIC_PATTERNS["pmkisan_status"]):
+    if decision.effective_intent == IntentName.PMKISAN_STATUS:
         answer = (
             "Yeh live, farmer-specific information hai, isliye main static documents se "
             "status guess nahi karunga. Aadhaar, registration number, ya mobile details ke "
@@ -646,41 +717,7 @@ def route_dynamic_query(
             ],
         }
 
-    if _matches_all(normalized, DYNAMIC_PATTERNS["installment"]):
-        if re.search(r"\b(amount|kitna|kitne|paisa|paise|milta|milte|6000|rs|rupees|rule|hisson)\b", normalized, flags=re.I):
-            return None
-        answer = (
-            "Instalment dates aur payment status time ke saath change hote hain, isliye "
-            "main purane documents se guess nahi karunga. Current payment status ke liye "
-            "official PM-KISAN portal use karein aur Aadhaar/registration details ready rakhein."
-            if farmer_hindi
-            else (
-                "Instalment dates and payment status change over time, so I should not "
-                "guess from old documents. Use the official PM-KISAN portal for current "
-                "payment status and keep your Aadhaar or registration details ready."
-            )
-        )
-        return {
-            "mode": "dynamic_router",
-            "route": "dynamic_router",
-            "route_reason": "pmkisan_installment_live_status",
-            "answer": answer,
-            "answer_language": resolved_answer_language,
-            "sources": [
-                {
-                    "display": "PM-KISAN Official Portal",
-                    "url": "https://pmkisan.gov.in/",
-                    "similarity": None,
-                    "category": "live_status",
-                    "state": "central",
-                    "source": "official_portal",
-                    "doc_type": "Live Portal",
-                    "text": "Payment status and instalment timing are dynamic government records.",
-                }
-            ],
-        }
-
-    if _matches_all(normalized, DYNAMIC_PATTERNS["mandi_price"]):
+    if decision.effective_intent == IntentName.MANDI_PRICE:
         return get_mandi_price_snapshot(
             question,
             commodity=commodity,
@@ -690,7 +727,7 @@ def route_dynamic_query(
             answer_language=resolved_answer_language,
         )
 
-    if _matches_all(normalized, DYNAMIC_PATTERNS["weather"]):
+    if decision.effective_intent == IntentName.WEATHER:
         return get_weather_forecast(
             question,
             location=location,
@@ -700,10 +737,33 @@ def route_dynamic_query(
 
     return None
 
-
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=8)
 def get_chain(n_results: int) -> RAGChain:
     return RAGChain(n_results=n_results)
+
+
+def track_generation_call(chain: RAGChain) -> None:
+    """Increment the Gemini metric only when Gemini is the active provider."""
+    if chain.llm_provider == "gemini":
+        GEMINI_COUNTER.inc()
+@lru_cache(maxsize=1)
+def get_workflow_runtime() -> WorkflowGraphRuntime:
+    """Return the process-local graph runtime backed by a safe SQLite checkpoint."""
+
+    db_path: Optional[Path] = None
+    if demo_public_enabled() and not os.environ.get("WORKFLOW_DB_PATH", "").strip():
+        db_path = Path(tempfile.gettempdir()) / "krishinyay_workflow_checkpoints.sqlite3"
+    # Resolve get_chain at node execution time so tests and local diagnostics
+    # can safely provide a deterministic chain without rebuilding the graph.
+    return create_workflow_runtime(lambda: get_chain(4), db_path=db_path)
+
+
+def close_workflow_runtime() -> None:
+    if get_workflow_runtime.cache_info().currsize:
+        get_workflow_runtime().close()
+
+
+atexit.register(close_workflow_runtime)
 
 
 def infer_doc_type(source: dict) -> str:
@@ -782,7 +842,7 @@ def setup_readiness(chain: RAGChain, live_status: dict[str, Any]) -> dict[str, A
         and all(public_paths.values())
     )
     return {
-        "phase": "Phase 12",
+        "phase": "Roadmap Phase 3",
         "demo_public": public_mode,
         "public_demo_ready": public_demo_ready,
         "configured_llm_provider": configured_provider,
@@ -880,6 +940,7 @@ def finalize_query_response(response: dict[str, Any], started_at: float) -> dict
 def health():
     try:
         chain = get_chain(4)
+        get_workflow_runtime()
         stats = chain.store.stats()
         live_status = live_config_status()
         readiness = setup_readiness(chain, live_status)
@@ -898,8 +959,10 @@ def health():
             "chunks_dir": stats.get("chunks_dir"),
             "dynamic_router": "enabled",
             "live_data": live_status,
-            "phase": "Phase 12",
+            "phase": "Roadmap Phase 3",
             "workflow": "enabled",
+            "workflow_checkpoint": "local_sqlite",
+            "workflow_schema_version": "1.0",
             "quality_hardening": "enabled",
             "fine_tuning": "not_required",
             "readiness": readiness,
@@ -923,7 +986,7 @@ def demo_config():
         "remaining_work": REMAINING_WORK,
         "demo_questions": DEMO_QUESTIONS,
         "public_demo": demo_public_enabled(),
-        "demo_hosting": "hugging_face_spaces",
+        "demo_hosting": "render",
         "recommended_demo_flow": PUBLIC_DEMO_FLOW,
         "public_safety_notice": (
             "Public demo mode is read-only. It uses official/public sources, "
@@ -937,230 +1000,264 @@ def demo_config():
     }
 
 
-def workflow_metadata(
-    decision: dict[str, Any],
-    payload: QueryRequest,
-    *,
-    answer_kind: Optional[str] = None,
-    tool_used: Optional[str] = None,
-) -> dict[str, Any]:
-    metadata = {
-        "conversation_id": payload.conversation_id,
-        "intent": decision["intent"],
-        "workflow_state": decision["workflow_state"],
-        "missing_fields": decision["missing_fields"],
-        "filled_slots": decision["filled_slots"],
-        "tool_used": tool_used if tool_used is not None else decision["tool_used"],
-        "answer_kind": answer_kind if answer_kind is not None else decision["answer_kind"],
-        "answer_language": decision["answer_language"],
-        "workflow_context": decision["workflow_context"],
+def _graph_conversation_id(value: Optional[str], session_id: str) -> UUID:
+    """Scope legacy labels to the browser session while accepting native UUIDs."""
+
+    if value:
+        cleaned = value.strip()
+        try:
+            return UUID(cleaned)
+        except ValueError:
+            scoped = _hash_identifier(f"{session_id}:{cleaned}")
+            return canonical_conversation_id(f"session:{scoped}")
+    return canonical_conversation_id(f"session:{_hash_identifier(session_id)}")
+
+
+def _legacy_intent_label(state: GraphState) -> str:
+    """Keep the existing frontend label while exposing the precise typed intent."""
+
+    if state.effective_intent.value == "scheme_eligibility" and state.status == WorkflowStatus.AWAITING_INPUT:
+        return "eligibility"
+    if state.effective_intent.value in {
+        "scheme_eligibility",
+        "static_scheme",
+        "credit",
+        "insurance",
+        "legal_rights",
+    }:
+        return "static_rag"
+    return state.effective_intent.value
+
+
+def _legacy_source_payload(state: GraphState) -> list[dict[str, Any]]:
+    sources: list[dict[str, Any]] = []
+    for item in state.evidence:
+        sources.append({
+            "evidence_id": item.evidence_id,
+            "id": item.chunk_id,
+            "chunk_id": item.chunk_id,
+            "doc_id": item.doc_id,
+            "display": item.display_name,
+            "url": item.source_url,
+            "similarity": item.combined_score,
+            "vector_score": item.vector_score,
+            "lexical_score": item.lexical_score,
+            "hybrid_score": item.combined_score,
+            "category": item.category,
+            "state": item.jurisdiction,
+            "source": item.source_type,
+            "doc_type": (
+                "System Metadata"
+                if item.source_type == "runtime_metadata"
+                else item.source_type
+            ),
+            "page": item.page,
+            "section": item.section,
+            "index_build_id": item.index_build_id,
+            "text": item.excerpt[:900],
+        })
+    return enrich_sources(sources)
+
+
+def graph_state_response(state: GraphState) -> dict[str, Any]:
+    """Adapt typed graph state to the stable frontend JSON plus Phase 1 fields."""
+
+    sources = _legacy_source_payload(state)
+    answer = state.final_answer
+    route = state.selected_route.value
+    answer_kind = answer.answer_kind.value if answer is not None else AnswerKind.ERROR.value
+    tool = state.tool_result
+    completed = state.status == WorkflowStatus.COMPLETE
+    tool_verified = tool is not None and tool.status.value == "success" and tool.freshness_status.value == "fresh"
+    evidence_verified = bool(sources) and completed
+    if route == "dynamic_router":
+        evidence_verified = evidence_verified and tool_verified
+        if state.effective_intent.value == "pmkisan_status" and completed and sources:
+            # The portal handoff is grounded; the farmer-specific status itself
+            # remains deliberately unverified until the farmer uses the portal.
+            evidence_verified = True
+
+    spec = get_intent_spec(state.effective_intent)
+    expected_categories = list(spec.expected_evidence_categories)
+    category_match = not expected_categories or any(
+        source.get("category") in expected_categories for source in sources
+    )
+    if state.status == WorkflowStatus.AWAITING_INPUT:
+        verifier_status = "needs_more_input"
+    elif tool is not None and tool.status.value == "unavailable":
+        verifier_status = "unavailable"
+    elif tool is not None and (tool.error_code == "stale" or tool.freshness_status.value == "stale"):
+        verifier_status = "stale"
+    else:
+        verifier_status = "passed" if evidence_verified and category_match else "failed"
+
+    if state.task_transition == TaskTransition.CONTINUE:
+        workflow_state = "resumed"
+    elif state.task_transition == TaskTransition.SWITCH:
+        workflow_state = "switched"
+    elif state.task_transition == TaskTransition.CANCEL:
+        workflow_state = "cancelled"
+    elif state.status == WorkflowStatus.AWAITING_INPUT:
+        workflow_state = "awaiting_input"
+    else:
+        workflow_state = state.status.value
+
+    if route == "system_info":
+        normalized = canonical_for_routing(state.question)
+        route_reason = (
+            "system_retrieval_info"
+            if any(term in normalized for term in ("rag", "retrieve", "retrieval", "chunk", "vector", "lexical", "embedding"))
+            else "system_model_info"
+        )
+    elif state.missing_fields:
+        route_reason = "missing_required_input"
+    else:
+        route_reason = f"{state.task_transition.value}:{state.effective_intent.value}"
+
+    generation_error = None
+    if any("generation" in error.code for error in state.errors):
+        generation_error = GENERIC_GENERATION_ERROR
+    if route == "rag":
+        provider = get_chain(4).llm_provider
+        generation_status = (
+            "template_fallback"
+            if provider == "template" and answer_kind == AnswerKind.GENERATED.value
+            else "generated"
+            if answer_kind == AnswerKind.GENERATED.value
+            else "claim_validation_fallback"
+        )
+    elif route == "dynamic_router":
+        provider = "router"
+        generation_status = (
+            "portal_handoff"
+            if state.effective_intent.value == "pmkisan_status" and completed
+            else "router_direct"
+            if tool_verified
+            else "tool_unavailable"
+        )
+    else:
+        provider = "workflow"
+        generation_status = "router_direct"
+
+    tool_used = None
+    if route != "workflow":
+        tool_used = tool.tool_name if tool is not None else spec.allowed_tool
+
+    payload: dict[str, Any] = {
+        "schema_version": state.schema_version,
+        "conversation_id": str(state.conversation_id),
+        "turn_id": str(state.turn_id),
+        "question": state.question,
+        "answer": answer.summary if answer is not None else GENERIC_QUERY_ERROR,
+        "structured_answer": answer.json_dict() if answer is not None else None,
+        "citations": [citation.json_dict() for citation in (answer.citations if answer else [])],
+        "sources": sources,
+        "mode": route,
+        "route": route,
+        "route_reason": route_reason,
+        "intent": _legacy_intent_label(state),
+        "effective_intent": state.effective_intent.value,
+        "detected_intent": state.detected_intent.value,
+        "transition": state.task_transition.value,
+        "status": state.status.value,
+        "workflow_state": workflow_state,
+        "missing_fields": state.missing_fields,
+        "filled_slots": state.slots.non_empty(),
+        "tool_used": tool_used,
+        "answer_kind": answer_kind,
+        "answer_language": state.answer_language,
+        "workflow_context": {
+            "conversation_id": str(state.conversation_id),
+            "state_owner": "server",
+        },
+        "n_chunks": len(sources),
+        "llm_provider": provider,
+        "generation_status": generation_status,
+        "generation_error": generation_error,
+        "evidence_verified": evidence_verified and category_match,
+        "evidence_verifier": {
+            "status": verifier_status,
+            "route_match": True,
+            "has_sources": bool(sources),
+            "expected_category": expected_categories[0] if len(expected_categories) == 1 else expected_categories,
+            "category_match": category_match,
+            "live_status": tool.status.value if tool is not None else None,
+            "reasons": [error.code for error in state.errors],
+        },
+        "tool_result": tool.json_dict() if tool is not None else None,
+        "errors": [error.json_dict() for error in state.errors],
+        "node_trace": [event.json_dict() for event in state.node_trace],
     }
-    return metadata
+    if tool is not None:
+        payload.update({
+            "live_status": (
+                "success"
+                if tool_verified
+                else "needs_more_input"
+                if tool.status.value == "needs_input"
+                else tool.error_code or tool.status.value
+            ),
+            "data_provider": tool.provider,
+            "fetched_at": tool.observed_at.isoformat(),
+            "live_data": tool.fields,
+        })
+    return payload
 
 
-def verify_workflow_evidence(
-    *,
-    decision: dict[str, Any],
-    route: str,
-    sources: list[dict],
-    live_status: Optional[str] = None,
-) -> dict[str, Any]:
-    expected_category_by_intent = {
-        "weather": "weather",
-        "mandi_price": "market_prices",
-        "pmkisan_status": "live_status",
-    }
-    expected_category = expected_category_by_intent.get(decision["intent"])
-    route_match = route == decision["route"]
-    has_sources = bool(sources)
-    category_match = True
-    if expected_category:
-        category_match = any(source.get("category") == expected_category for source in sources)
-
-    passed = route_match and has_sources and category_match
-    if decision["action"] == "rag":
-        passed = route == "rag" and has_sources
-
-    status = "passed" if passed else "failed"
-    if live_status == "needs_more_input":
-        status = "needs_more_input"
-
-    return {
-        "status": status,
-        "route_match": route_match,
-        "has_sources": has_sources,
-        "expected_category": expected_category,
-        "category_match": category_match,
-        "live_status": live_status,
-    }
+def record_route_metrics(state: GraphState) -> None:
+    """Count RAG and live-data turns, and Gemini calls made for RAG answers."""
+    route = state.selected_route.value
+    if route == "dynamic_router":
+        LIVE_COUNTER.inc()
+    elif route == "rag":
+        RAG_COUNTER.inc()
+        track_generation_call(get_chain(4))
 
 
 @app.post("/query")
+@QUERY_LATENCY.time()
 def query(payload: QueryRequest, request: Request, response: Response):
-    enforce_query_rate_limit(request, response)
+    REQUEST_COUNTER.inc()
+    QUERY_COUNTER.inc()
+    session_id = enforce_query_rate_limit(request, response)
     started_at = time.perf_counter()
-    decision = plan_query_workflow(
-        payload.question,
-        workflow_context=payload.workflow_context,
+    conversation_id = _graph_conversation_id(payload.conversation_id, session_id)
+    runtime = get_workflow_runtime()
+    prior = runtime.get_state(conversation_id)
+    fallback_language = None
+    if prior is not None:
+        fallback_language = (
+            prior.pending_task.answer_language
+            if prior.pending_task is not None
+            else prior.answer_language
+        )
+    answer_language = detect_answer_language(payload.question, fallback=fallback_language)
+    graph_request = QueryGraphRequest(
+        question=payload.question,
+        conversation_id=conversation_id,
         state=payload.state,
         location=payload.location,
         commodity=payload.commodity,
         district=payload.district,
         market=payload.market,
+        scheme=payload.scheme,
+        crop=payload.crop,
+        season=payload.season,
+        n_results=payload.n_results,
     )
+    state = runtime.invoke_state(graph_request, answer_language=answer_language)
+    record_route_metrics(state)
+    return finalize_query_response(graph_state_response(state), started_at)
 
-    if decision["action"] == "clarification":
-        verifier = {
-            "status": "needs_more_input",
-            "route_match": True,
-            "has_sources": False,
-            "expected_category": None,
-            "category_match": True,
-            "live_status": None,
-        }
-        return finalize_query_response({
-            "question": payload.question,
-            "answer": decision["answer"],
-            "sources": [],
-            "mode": "workflow",
-            "route": decision["route"],
-            "route_reason": decision["route_reason"],
-            "n_chunks": 0,
-            "llm_provider": "workflow",
-            "evidence_verified": False,
-            "evidence_verifier": verifier,
-            **workflow_metadata(decision, payload),
-        }, started_at)
 
-    if decision["action"] == "system_info":
-        system_info = route_system_query(decision["question"])
-        if system_info:
-            verifier = {
-                "status": "passed",
-                "route_match": True,
-                "has_sources": True,
-                "expected_category": "system",
-                "category_match": True,
-                "live_status": None,
-            }
-            return finalize_query_response({
-                "question": payload.question,
-                "answer": system_info["answer"],
-                "sources": enrich_sources(system_info["sources"]),
-                "mode": system_info["mode"],
-                "route": system_info["route"],
-                "route_reason": system_info["route_reason"],
-                "n_chunks": 0,
-                "llm_provider": system_info["llm_provider"],
-                "evidence_verified": True,
-                "evidence_verifier": verifier,
-                **workflow_metadata(decision, payload),
-            }, started_at)
+@app.delete("/conversations/{conversation_id}")
+def delete_conversation(conversation_id: UUID):
+    """Clear one server-owned checkpoint thread using its unguessable UUID."""
 
-    if decision["action"] == "dynamic":
-        slots = decision["filled_slots"]
-        dynamic = route_dynamic_query(
-            decision["question"],
-            state=slots.get("state") or payload.state,
-            location=slots.get("location") or payload.location,
-            commodity=slots.get("commodity") or payload.commodity,
-            district=slots.get("district") or payload.district,
-            market=slots.get("market") or payload.market,
-            answer_language=decision["answer_language"],
-        )
-        if dynamic:
-            sources = enrich_sources(dynamic["sources"])
-            verifier = verify_workflow_evidence(
-                decision=decision,
-                route=dynamic["route"],
-                sources=sources,
-                live_status=dynamic.get("live_status"),
-            )
-            synthesis = {
-                "answer": dynamic["answer"],
-                "llm_provider": "router",
-                "generation_status": "router_direct",
-                "generation_error": None,
-            }
-            if verifier["status"] == "passed":
-                chain = get_chain(payload.n_results)
-                synthesis = chain.synthesize_from_evidence(
-                    question=payload.question,
-                    evidence=dynamic["answer"],
-                    sources=sources,
-                    answer_language=decision["answer_language"],
-                )
-            generation_status = synthesis.get("generation_status", "")
-            response = {
-                "question": payload.question,
-                "answer": synthesis["answer"],
-                "sources": sources,
-                "mode": dynamic["mode"],
-                "route": dynamic["route"],
-                "route_reason": dynamic["route_reason"],
-                "n_chunks": 0,
-                "llm_provider": synthesis.get("llm_provider", "router"),
-                "generation_status": generation_status,
-                "generation_error": synthesis.get("generation_error"),
-                "evidence_verified": verifier["status"] == "passed",
-                "evidence_verifier": verifier,
-                **workflow_metadata(
-                    decision,
-                    payload,
-                    answer_kind="generated" if generation_status.startswith("generated") else "router_direct",
-                ),
-            }
-            for key in ["live_status", "data_provider", "fetched_at", "live_data"]:
-                if key in dynamic:
-                    response[key] = dynamic[key]
-            return finalize_query_response(response, started_at)
+    deleted = get_workflow_runtime().delete_conversation(conversation_id)
+    return {"status": "deleted" if deleted else "not_found", "conversation_id": str(conversation_id)}
 
-        return finalize_query_response({
-            "question": payload.question,
-            "answer": "I understood this as a live-data question, but I could not route it safely. Please add the missing commodity, location, or scheme details.",
-            "sources": [],
-            "mode": "workflow",
-            "route": "workflow",
-            "route_reason": "dynamic_route_unavailable",
-            "n_chunks": 0,
-            "llm_provider": "workflow",
-            "evidence_verified": False,
-            "evidence_verifier": {
-                "status": "failed",
-                "route_match": False,
-                "has_sources": False,
-                "expected_category": None,
-                "category_match": False,
-                "live_status": None,
-            },
-            **workflow_metadata(decision, payload, answer_kind="clarification"),
-        }, started_at)
-
-    chain = get_chain(payload.n_results)
-    response = chain.ask(
-        decision["question"],
-        category=payload.category,
-        state=decision["filled_slots"].get("state") or payload.state,
-        answer_language=decision["answer_language"],
-    )
-    response["sources"] = enrich_sources(response.get("sources", []))
-    verifier = verify_workflow_evidence(
-        decision=decision,
-        route=response.get("route", ""),
-        sources=response["sources"],
-    )
-    generation_status = response.get("generation_status", "")
-    response["evidence_verified"] = verifier["status"] == "passed"
-    response["evidence_verifier"] = verifier
-    response.update(
-        workflow_metadata(
-            decision,
-            payload,
-            answer_kind="generated" if generation_status.startswith("generated") else "template_fallback",
-        )
-    )
-    return finalize_query_response(response, started_at)
-
+    return finalize_query_response(rag_result, started_at)
 
 @app.post("/ingest", response_model=IngestResponse)
 def ingest(payload: IngestRequest, x_ingest_token: Optional[str] = Header(default=None)):
@@ -1228,11 +1325,11 @@ app.mount("/assets", StaticFiles(directory=str(WEB_DIR)), name="assets")
 
 @app.get("/")
 def index():
-    return FileResponse(WEB_DIR / "index.html")
+    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/{page_name}")
 def page(page_name: str):
-    if page_name in {"chat", "knowledge", "ingest", "system"}:
-        return FileResponse(WEB_DIR / "index.html")
+    if page_name in {"about", "chat", "knowledge", "ingest", "system"}:
+        return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
     raise HTTPException(status_code=404, detail="Not found")

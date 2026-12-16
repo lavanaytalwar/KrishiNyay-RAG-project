@@ -2,7 +2,7 @@
 Run the KrishiNyay local regression gates in one command.
 
 This wrapper is intentionally simple: each validator remains independently
-usable, while this script provides the Phase 12 production-readiness gate.
+usable, while this script provides the complete local readiness gate.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ def main() -> int:
 
     python = sys.executable
     env = os.environ.copy()
-    env.setdefault("PYTHONPYCACHEPREFIX", "/private/tmp/krishinyay_pycache")
+    env.setdefault("PYTHONPYCACHEPREFIX", str(Path(tempfile.gettempdir()) / "krishinyay_pycache"))
     runtime_chroma = Path(tempfile.gettempdir()) / "krishinyay_regression_chroma"
     if runtime_chroma.exists():
         shutil.rmtree(runtime_chroma)
@@ -54,10 +54,18 @@ def main() -> int:
     env.setdefault("CHROMA_RUNTIME_PATH", str(runtime_chroma))
     env.setdefault("HF_HUB_OFFLINE", "1")
     env.setdefault("TRANSFORMERS_OFFLINE", "1")
+    workflow_db = Path(tempfile.gettempdir()) / "krishinyay_regression_workflow.sqlite3"
+    if workflow_db.exists():
+        workflow_db.unlink()
+    env.setdefault("WORKFLOW_DB_PATH", str(workflow_db))
 
     gates = [
         Gate("setup readiness", [python, "validate_setup_readiness.py"]),
-        Gate("Python syntax", [python, "-m", "py_compile", "app.py", "rag_chain.py", "vector_store.py", "workflow.py", "live_data.py", "language_policy.py", "ocr_utils.py", "validate_corpus.py", "validate_farmer_eval.py", "validate_phase5_retrieval.py", "validate_ocr_pipeline.py", "validate_phase7_live.py", "validate_phase8_workflows.py", "validate_answer_quality.py", "validate_setup_readiness.py", "validate_security_usecases.py", "validate_public_demo.py"]),
+        Gate("Python syntax", [python, "-m", "py_compile", "app.py", "rag_chain.py", "vector_store.py", "workflow.py", "workflow_models.py", "workflow_registry.py", "evidence_policy.py", "workflow_nodes.py", "workflow_graph.py", "live_data.py", "language_policy.py", "ocr_utils.py", "validate_phase1_foundations.py", "validate_phase1_evidence_workflow.py", "validate_phase1_graph.py", "validate_phase2_frontend.py", "validate_corpus.py", "validate_farmer_eval.py", "validate_phase5_retrieval.py", "validate_ocr_pipeline.py", "validate_phase7_live.py", "validate_phase8_workflows.py", "validate_answer_quality.py", "validate_setup_readiness.py", "validate_security_usecases.py", "validate_public_demo.py"]),
+        Gate("Phase 1 typed foundations", [python, "validate_phase1_foundations.py"]),
+        Gate("Phase 1 held-out evidence workflow", [python, "validate_phase1_evidence_workflow.py"]),
+        Gate("Phase 1 compiled graph and SQLite", [python, "validate_phase1_graph.py"]),
+        Gate("Phase 2 farmer-first frontend", [python, "validate_phase2_frontend.py"]),
         Gate("public demo dry-run", [python, "validate_public_demo.py"]),
         Gate("farmer eval", [python, "validate_farmer_eval.py"]),
         Gate("farmer eval spot-check", [python, "validate_farmer_eval.py", "--spot-check"]),

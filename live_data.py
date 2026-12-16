@@ -15,6 +15,7 @@ Weather:
 from __future__ import annotations
 
 import os
+import logging
 import re
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -32,7 +33,7 @@ AGMARKNET_API_BASE = os.environ.get(
     "AGMARKNET_API_BASE",
     "https://api.data.gov.in/resource",
 )
-ENAM_LIVE_PRICE_URL = "https://enam.gov.in/web/dashboard/live_price"
+ENAM_LIVE_PRICE_URL = "https://enam.gov.in/dashboard/live_price"
 AGMARKNET_PORTAL_URL = "https://agmarknet.gov.in/"
 IMD_URL = "https://mausam.imd.gov.in/"
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -139,9 +140,26 @@ def _sanitize_live_error(exc: Exception) -> str:
 
 
 def _request_json(url: str, params: dict[str, Any], timeout: int = 12) -> dict[str, Any]:
-    response = requests.get(url, params=params, timeout=timeout)
-    response.raise_for_status()
-    return response.json()
+    try:
+        response = requests.get(url, params=params, timeout=(3, timeout))
+        response.raise_for_status()
+        return response.json()
+    except requests.RequestException as exc:
+        root = exc
+        for _ in range(8):
+            nested = root.__cause__ or root.__context__
+            if nested is None or nested is root:
+                break
+            root = nested
+        response = getattr(exc, "response", None)
+        logging.getLogger("krishinyay.live_data").warning(
+            "Live API request failed: provider=%s, error=%s, cause=%s, http_status=%s, tls_code=%s",
+            "agmarknet" if url.startswith(AGMARKNET_API_BASE) else "weather",
+            type(exc).__name__, type(root).__name__,
+            response.status_code if response is not None else None,
+            getattr(root, "verify_code", None),
+        )
+        raise
 
 
 def _find_alias(text: str, aliases: dict[str, str]) -> Optional[str]:
@@ -184,6 +202,30 @@ def _format_price(value: Any) -> str:
         return str(value or "not reported")
 
 
+def _parse_record_date(value: Any) -> Optional[datetime]:
+    """Parse the date shapes returned by Agmarknet without guessing locale."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    for pattern in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(text, pattern).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _validated_price_record(record: dict[str, Any]) -> bool:
+    """Reject malformed numeric price triples before presenting them as facts."""
+    try:
+        minimum = float(record.get("min_price"))
+        maximum = float(record.get("max_price"))
+        modal = float(record.get("modal_price"))
+    except (TypeError, ValueError):
+        return False
+    return minimum >= 0 and minimum <= modal <= maximum
+
+
 def _base_dynamic_response(
     *,
     reason: str,
@@ -193,6 +235,26 @@ def _base_dynamic_response(
     provider: str,
     live_data: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
+    fetched_at = _now_iso()
+    tool_name = "mandi" if "mandi" in reason else "weather" if "weather" in reason else reason
+    tool_status = (
+        "success"
+        if live_status == "success"
+        else "needs_input"
+        if live_status == "needs_more_input"
+        else "unavailable"
+    )
+    units: dict[str, str] = {}
+    if tool_name == "mandi":
+        units = {"min_price": "INR/quintal", "max_price": "INR/quintal", "modal_price": "INR/quintal"}
+    elif tool_name == "weather":
+        units = {
+            "current_temperature_c": "celsius",
+            "current_precipitation_mm": "millimetres",
+            "current_wind_kmh": "km/h",
+            "rain_probability_max_percent": "percent",
+            "rain_sum_mm": "millimetres",
+        }
     return {
         "mode": "dynamic_router",
         "route": "dynamic_router",
@@ -201,8 +263,19 @@ def _base_dynamic_response(
         "sources": sources,
         "live_status": live_status,
         "data_provider": provider,
-        "fetched_at": _now_iso(),
+        "fetched_at": fetched_at,
         "live_data": live_data or {},
+        "tool_result": {
+            "tool_name": tool_name,
+            "status": tool_status,
+            "provider": provider,
+            "observed_at": fetched_at,
+            "fields": live_data or {},
+            "units": units,
+            "source_urls": [source.get("url", "") for source in sources if source.get("url")],
+            "freshness_status": "fresh" if live_status == "success" else "unknown",
+            "error_code": None if live_status == "success" else live_status,
+        },
     }
 
 
@@ -231,6 +304,53 @@ def _mandi_sources(text: str = "Current mandi prices should be checked on offici
     ]
 
 
+def _public_mandi_fallback(question: str, commodity: str, state: Optional[str],
+                           district: Optional[str], market: Optional[str], farmer_hindi: bool) -> Optional[dict[str, Any]]:
+    from mandi_public import lookup
+    try:
+        report = lookup(commodity, question, state=state, district=district, market=market)
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        logging.getLogger("krishinyay.live_data").warning("Official AGMARKNET fallback unavailable")
+        return None
+    status = report.pop("status")
+    sources = [{
+        "display": "AGMARKNET Official Market Price Report", "url": "https://agmarknet.gov.in/",
+        "category": "market_prices", "state": report.get("state", state or "india"),
+        "source": "official_portal", "doc_type": "Live API", "similarity": None,
+        "text": "Official market-specific report; the observation date and unit are preserved.",
+    }]
+    if status == "needs_more_input":
+        suggestions = report.get("suggestions", [])
+        answer = (f"{commodity} ka bhav kis mandi mein chahiye? Mandi/city aur state batayein (jaise Indore APMC, Madhya Pradesh)."
+                  if farmer_hindi else f"Which mandi do you mean for {commodity}? Tell me the market/city and state (for example, Indore APMC, Madhya Pradesh).")
+        if suggestions:
+            answer += ("\nOfficial report mein available mandis: " if farmer_hindi else "\nMarkets listed for this commodity: ") + "; ".join(suggestions)
+        result = _base_dynamic_response(reason="mandi_price_live_data", answer=answer, sources=sources,
+                                        live_status=status, provider="agmarknet.gov.in", live_data={"commodity": commodity, **report})
+        result["missing_fields"] = ["market"]
+        return result
+    if status not in {"success", "stale"}:
+        return None
+    price = f"{report['reported_price']:,.2f}".rstrip("0").rstrip(".")
+    unit = report["price_unit"]
+    amount = f"₹{price}/quintal" if re.sub(r"[^a-z]", "", unit.lower()) == "rsquintal" else f"{price} {unit}"
+    place = f"{report['market']}, {report['state']}"
+    date = report["arrival_date"]
+    if farmer_hindi:
+        answer = f"Official AGMARKNET report: {place} mein {report['variety']} ka reported bhav {amount} tha ({date})."
+        if not report["is_today"]:
+            answer += " Yeh aaj ka live quote nahi hai; yeh latest available dated report hai."
+        answer += " Bechne se pehle apni mandi mein bhav verify karein."
+    else:
+        answer = f"Official AGMARKNET report: {report['variety']} at {place} was reported at {amount} on {date}."
+        if not report["is_today"]:
+            answer += " This is the latest available dated report, not today's live quote."
+        answer += " Verify the price with your mandi before selling."
+    sources[0]["text"] = answer
+    return _base_dynamic_response(reason="mandi_price_live_data", answer=answer, sources=sources,
+                                  live_status=status, provider="agmarknet.gov.in", live_data={"commodity": commodity, **report})
+
+
 def get_mandi_price_snapshot(
     question: str,
     *,
@@ -242,7 +362,7 @@ def get_mandi_price_snapshot(
 ) -> dict[str, Any]:
     commodity_name = parse_commodity(question, commodity)
     state_name = parse_state(question, state)
-    api_key = os.environ.get("DATA_GOV_IN_API_KEY") or os.environ.get("AGMARKNET_API_KEY")
+    api_key = (os.environ.get("DATA_GOV_IN_API_KEY") or os.environ.get("AGMARKNET_API_KEY") or "").strip()
     farmer_hindi = _is_farmer_hindi(question, answer_language)
 
     if not commodity_name:
@@ -264,6 +384,12 @@ def get_mandi_price_snapshot(
             live_status="needs_more_input",
             provider="data.gov.in_agmarknet",
         )
+
+    public_primary = os.environ.get("MANDI_PRIMARY_PROVIDER", "data_gov_in").strip() == "agmarknet_public"
+    if public_primary:
+        fallback = _public_mandi_fallback(question, commodity_name, state_name, district, market, farmer_hindi)
+        if fallback:
+            return fallback
 
     if not api_key:
         answer = (
@@ -302,6 +428,10 @@ def get_mandi_price_snapshot(
     try:
         payload = _request_json(f"{AGMARKNET_API_BASE}/{AGMARKNET_RESOURCE_ID}", params)
     except Exception as exc:
+        if isinstance(exc, requests.RequestException) and not public_primary:
+            fallback = _public_mandi_fallback(question, commodity_name, state_name, district, market, farmer_hindi)
+            if fallback:
+                return fallback
         safe_error = _sanitize_live_error(exc)
         answer = (
             f"Abhi {commodity_name} ka live mandi bhav fetch nahi ho paya "
@@ -323,6 +453,19 @@ def get_mandi_price_snapshot(
         )
 
     records = [_normalise_record(record) for record in payload.get("records", [])]
+    exact_records = [
+        record
+        for record in records
+        if str(record.get("commodity", "")).strip().casefold() == commodity_name.casefold()
+        and (not state_name or str(record.get("state", "")).strip().casefold() == state_name.casefold())
+    ]
+    valid_records = [record for record in exact_records if _validated_price_record(record)]
+    valid_records.sort(
+        key=lambda record: _parse_record_date(record.get("arrival_date") or record.get("date"))
+        or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+    records = valid_records
     if not records:
         state_part = f" in {state_name}" if state_name else ""
         answer = (
@@ -523,13 +666,15 @@ def get_weather_forecast(
     wind = current.get("wind_speed_10m")
     current_rain = current.get("precipitation")
 
+    rain_risk = (tomorrow_probability or 0) >= 50 or (today_probability or 0) >= 50
+    wind_risk = (wind or 0) >= 15
     spray_caution = (
         (
             "Abhi spraying avoid karein jab tak rain risk kam na ho aur hawa shaant na ho."
             if farmer_hindi
             else "Avoid spraying until the rain risk drops and wind is calm."
         )
-        if (tomorrow_probability or 0) >= 50 or (today_probability or 0) >= 50
+        if rain_risk or wind_risk
         else (
             "Spraying possible lag rahi hai, lekin chemical apply karne se pehle local advisory confirm karein."
             if farmer_hindi
@@ -581,8 +726,8 @@ def get_weather_forecast(
 
 def live_config_status() -> dict[str, Any]:
     return {
-        "mandi_provider": "data.gov.in_agmarknet",
-        "mandi_api_configured": bool(os.environ.get("DATA_GOV_IN_API_KEY") or os.environ.get("AGMARKNET_API_KEY")),
+        "mandi_provider": "agmarknet.gov.in" if os.environ.get("MANDI_PRIMARY_PROVIDER") == "agmarknet_public" else "data.gov.in_agmarknet",
+        "mandi_api_configured": os.environ.get("MANDI_PRIMARY_PROVIDER") == "agmarknet_public" or bool(os.environ.get("DATA_GOV_IN_API_KEY") or os.environ.get("AGMARKNET_API_KEY")),
         "weather_provider": "open_meteo_with_imd_verification",
         "weather_api_configured": True,
     }

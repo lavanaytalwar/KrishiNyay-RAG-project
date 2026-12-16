@@ -9,7 +9,7 @@ Usage:
     results = vs.query("PM-KISAN ke liye kaun eligible hai", n=3)
 """
 
-import json, pickle, logging, math, os, re, shutil, sqlite3, tempfile
+import hashlib, json, pickle, logging, math, os, re, shutil, sqlite3, tempfile
 from collections import Counter
 from pathlib import Path
 from typing import Optional
@@ -18,8 +18,8 @@ import chromadb
 log = logging.getLogger("krishinyay.vector_store")
 
 ROOT       = Path(__file__).resolve().parent
-DEFAULT_CHROMA_DIR = ROOT / "chroma_db"
-DEFAULT_CHUNKS_DIR = ROOT / "data" / "chunks"
+DEFAULT_CHROMA_DIR = ROOT / ("chroma_db" if (ROOT / "chroma_db" / "chroma.sqlite3").exists() else "demo_chroma_db")
+DEFAULT_CHUNKS_DIR = ROOT / ("data" if (ROOT / "data" / "chunks" / "all_chunks.jsonl").exists() else "demo_data") / "chunks"
 COLLECTION = "krishinyay_v1"
 
 LEXICAL_STOPWORDS = {
@@ -30,18 +30,28 @@ LEXICAL_STOPWORDS = {
 }
 
 
+class RetrievalError(RuntimeError):
+    """Raised when retrieval cannot safely honor the requested query policy."""
+
+    def __init__(self, message: str, filters: Optional[dict] = None):
+        super().__init__(message)
+        self.filters = filters or {}
+
+
 class VectorStore:
     def __init__(self):
         self.configured_chroma_dir = self._configured_path("CHROMA_PATH", DEFAULT_CHROMA_DIR)
-        self.chroma_dir = self._runtime_chroma_dir(self.configured_chroma_dir)
         self.chunks_dir = self._configured_path("CHUNKS_DIR", DEFAULT_CHUNKS_DIR)
         self.chunks_file = self.chunks_dir / "all_chunks.jsonl"
+        self.index_manifest = self._index_meta()
+        self.chroma_dir = self._runtime_chroma_dir(self.configured_chroma_dir)
         self.client     = chromadb.PersistentClient(path=str(self.chroma_dir))
         self.collection = self.client.get_collection(COLLECTION)
         self.embedding_backend = "unknown"
         self.index_dim = self._collection_dim()
-        self.embed_fn   = self._load_embedder()
         self.chunk_records = self._load_chunk_records()
+        self.index_validated = self._validate_index_consistency()
+        self.embed_fn   = self._load_embedder()
         count = self.collection.count()
         log.info(f"VectorStore ready — {count} chunks indexed")
         if self.chunk_records:
@@ -99,9 +109,42 @@ class VectorStore:
         if runtime_dir.resolve() == source_dir.resolve():
             return source_dir
 
-        if runtime_dir.exists() and not self._chroma_collection_exists(runtime_dir):
+        source_signature = self._directory_signature(source_dir)
+        marker_path = runtime_dir / ".krishinyay_source_index.json"
+        marker_signature = ""
+        if marker_path.exists():
+            try:
+                marker_signature = str(
+                    json.loads(marker_path.read_text(encoding="utf-8")).get("source_signature", "")
+                )
+            except Exception:
+                marker_signature = ""
+
+        runtime_is_stale = runtime_dir.exists() and marker_signature != source_signature
+        if runtime_is_stale and not marker_path.exists() and self._chroma_collection_exists(runtime_dir):
+            runtime_is_stale = self._directory_signature(runtime_dir) != source_signature
+            if not runtime_is_stale:
+                marker_path.write_text(
+                    json.dumps(
+                        {
+                            "source": str(source_dir),
+                            "source_signature": source_signature,
+                        },
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
+
+        if runtime_is_stale and runtime_value and not marker_path.exists():
+            raise RuntimeError(
+                f"Configured CHROMA_RUNTIME_PATH {runtime_dir} does not match the source index. "
+                "Choose an empty disposable runtime path instead of overwriting this directory."
+            )
+        if runtime_dir.exists() and (
+            not self._chroma_collection_exists(runtime_dir) or runtime_is_stale
+        ):
             log.warning(
-                "Runtime Chroma path %s is missing %s; refreshing from %s",
+                "Runtime Chroma path %s is missing or stale; refreshing %s from %s",
                 runtime_dir,
                 COLLECTION,
                 source_dir,
@@ -111,7 +154,30 @@ class VectorStore:
         if not runtime_dir.exists():
             log.info("Copying public demo Chroma index from %s to %s", source_dir, runtime_dir)
             shutil.copytree(source_dir, runtime_dir)
+            marker_path.write_text(
+                json.dumps(
+                    {
+                        "source": str(source_dir),
+                        "source_signature": source_signature,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         return runtime_dir
+
+    @staticmethod
+    def _directory_signature(path: Path) -> str:
+        """Return a cheap source-index signature used to invalidate temp copies."""
+        digest = hashlib.sha256()
+        for item in sorted(p for p in path.rglob("*") if p.is_file()):
+            if item.name == ".krishinyay_source_index.json":
+                continue
+            stat = item.stat()
+            digest.update(str(item.relative_to(path)).encode("utf-8"))
+            digest.update(str(stat.st_size).encode("ascii"))
+            digest.update(str(stat.st_mtime_ns).encode("ascii"))
+        return digest.hexdigest()
 
     @staticmethod
     def _chroma_collection_exists(chroma_dir: Path) -> bool:
@@ -169,10 +235,13 @@ class VectorStore:
             text = str(item.get("text", ""))
             searchable = " ".join(
                 str(item.get(key, ""))
-                for key in ["text", "display", "source", "category", "state", "language"]
+                for key in [
+                    "text", "display", "source", "category", "state", "language", "section"
+                ]
             )
             records.append({
                 "id": item.get("id", ""),
+                "doc_id": item.get("doc_id", ""),
                 "text": text,
                 "source": item.get("source", ""),
                 "display": item.get("display", ""),
@@ -180,13 +249,115 @@ class VectorStore:
                 "category": item.get("category", ""),
                 "state": item.get("state", ""),
                 "priority": item.get("priority", ""),
+                "language": item.get("language", ""),
+                "page": item.get("page", ""),
+                "section": item.get("section", ""),
+                "content_hash": item.get("content_hash", ""),
+                "build_id": item.get("build_id", ""),
                 "tokens": self._tokenize(searchable),
             })
         return records
 
+    def _validate_index_consistency(self) -> bool:
+        """Fail closed when the vector and lexical views describe different indexes."""
+        if not self.chunks_file.exists():
+            if int(self.index_manifest.get("manifest_version", 1) or 1) >= 2:
+                raise RuntimeError(
+                    f"Index manifest requires lexical chunks, but {self.chunks_file} is missing"
+                )
+            return False
+
+        lexical_ids = [str(record.get("id", "")) for record in self.chunk_records]
+        if not lexical_ids or any(not chunk_id for chunk_id in lexical_ids):
+            raise RuntimeError(
+                f"Lexical index {self.chunks_file} is empty or contains a missing chunk ID. "
+                "Re-run chunk_and_embed.py --force."
+            )
+        if len(lexical_ids) != len(set(lexical_ids)):
+            raise RuntimeError(
+                f"Lexical index {self.chunks_file} contains duplicate chunk IDs. "
+                "Re-run chunk_and_embed.py --force."
+            )
+
+        try:
+            raw = self.collection.get(include=["metadatas"])
+        except Exception as exc:
+            raise RuntimeError("Could not validate Chroma/lexical index consistency") from exc
+
+        chroma_ids = [str(chunk_id) for chunk_id in (raw.get("ids") or [])]
+        lexical_set = set(lexical_ids)
+        chroma_set = set(chroma_ids)
+        if lexical_set != chroma_set:
+            only_lexical = sorted(lexical_set - chroma_set)[:5]
+            only_chroma = sorted(chroma_set - lexical_set)[:5]
+            raise RuntimeError(
+                "Chroma and lexical chunk IDs differ "
+                f"(lexical_only={only_lexical}, chroma_only={only_chroma}). "
+                "Rebuild the index so both retrieval paths use the same corpus."
+            )
+
+        manifest_version = int(self.index_manifest.get("manifest_version", 1) or 1)
+        if manifest_version < 2:
+            log.warning("Legacy index manifest detected; rebuild to add content/build verification")
+            return True
+
+        expected_count = int(self.index_manifest.get("total_chunks", -1))
+        if expected_count != len(chroma_ids):
+            raise RuntimeError(
+                f"Index manifest declares {expected_count} chunks, but Chroma has {len(chroma_ids)}. "
+                "Re-run chunk_and_embed.py --force."
+            )
+
+        if self.index_manifest.get("collection") != COLLECTION:
+            raise RuntimeError("Index manifest collection does not match the serving collection")
+        corpus_checksum = str(self.index_manifest.get("corpus_checksum", ""))
+        if not re.fullmatch(r"[0-9a-f]{64}", corpus_checksum):
+            raise RuntimeError("Index manifest is missing a valid corpus_checksum")
+        if not self.index_manifest.get("embedding_model"):
+            raise RuntimeError("Index manifest is missing embedding_model")
+        manifest_dim = int(
+            self.index_manifest.get(
+                "embedding_dimension",
+                self.index_manifest.get("embedding_dim", -1),
+            )
+        )
+        if self.index_dim and manifest_dim != self.index_dim:
+            raise RuntimeError(
+                f"Index manifest dimension is {manifest_dim}, but Chroma stores {self.index_dim}"
+            )
+
+        expected_lexical_checksum = str(self.index_manifest.get("lexical_checksum", ""))
+        if not expected_lexical_checksum:
+            raise RuntimeError("Index manifest is missing lexical_checksum")
+        actual_lexical_checksum = hashlib.sha256(self.chunks_file.read_bytes()).hexdigest()
+        if actual_lexical_checksum != expected_lexical_checksum:
+            raise RuntimeError(
+                "Lexical chunk checksum does not match the index manifest. "
+                "Re-run chunk_and_embed.py --force."
+            )
+
+        expected_build_id = str(self.index_manifest.get("build_id", ""))
+        if not expected_build_id:
+            raise RuntimeError("Index manifest is missing build_id")
+        lexical_build_ids = {record.get("build_id", "") for record in self.chunk_records}
+        chroma_build_ids = {
+            str((meta or {}).get("build_id", ""))
+            for meta in (raw.get("metadatas") or [])
+        }
+        if lexical_build_ids != {expected_build_id} or chroma_build_ids != {expected_build_id}:
+            raise RuntimeError(
+                "Index build IDs differ across the manifest, Chroma, and lexical chunks. "
+                "Re-run chunk_and_embed.py --force."
+            )
+        if any(not record.get("content_hash") for record in self.chunk_records):
+            raise RuntimeError("Lexical chunks are missing content hashes required by manifest v2")
+        if any(not (meta or {}).get("content_hash") for meta in (raw.get("metadatas") or [])):
+            raise RuntimeError("Chroma chunks are missing content hashes required by manifest v2")
+        return True
+
     def _load_embedder(self):
         """Load an embedder compatible with the stored Chroma index."""
-        meta = self._index_meta()
+        meta = self.index_manifest
         saved_backend = str(meta.get("embedding_backend", "")).upper()
         saved_dim = meta.get("embedding_dim")
 
@@ -197,7 +368,7 @@ class VectorStore:
             from sentence_transformers import SentenceTransformer
             local_files_only = self._env_flag("HF_HUB_OFFLINE") or self._env_flag("TRANSFORMERS_OFFLINE")
             model = SentenceTransformer(
-                "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                str(ROOT / "models" / "minilm") if (ROOT / "models" / "minilm").exists() else "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
                 local_files_only=local_files_only,
             )
             model_dim = model.get_sentence_embedding_dimension()
@@ -227,14 +398,15 @@ class VectorStore:
                 "No compatible embedding backend available. "
                 "Run chunk_and_embed.py first."
             )
-        if self.index_dim and self.index_dim != 1024:
-            raise RuntimeError(
-                f"Stored index dim is {self.index_dim}, but TF-IDF query dim is 1024. "
-                "Use MiniLM for this index or rebuild with TF-IDF."
-            )
         import numpy as np
         with open(vec_path, "rb") as f:
             vec = pickle.load(f)
+        vectorizer_dim = len(vec.get_feature_names_out())
+        if self.index_dim and self.index_dim != vectorizer_dim:
+            raise RuntimeError(
+                f"Stored index dim is {self.index_dim}, but TF-IDF query dim is {vectorizer_dim}. "
+                "Rebuild the index and saved vectorizer together."
+            )
 
         def embed(text: str) -> list[float]:
             mat  = vec.transform([text]).toarray().astype(float)
@@ -317,13 +489,17 @@ class VectorStore:
 
         try:
             raw = self.collection.query(**kwargs)
-        except Exception as e:
-            log.warning(f"Query failed: {e} — retrying without filters")
-            raw = self.collection.query(
-                query_embeddings=[embedding],
-                n_results=n,
-                include=["documents", "metadatas", "distances"],
+        except Exception as exc:
+            filter_description = where or {}
+            log.error(
+                "Chroma query failed; refusing to relax requested filters %s: %s",
+                filter_description,
+                exc,
             )
+            raise RetrievalError(
+                "Vector retrieval failed while enforcing the requested filters",
+                filters=filter_description,
+            ) from exc
 
         results = []
         ids       = raw.get("ids", [[]])[0]
@@ -335,12 +511,19 @@ class VectorStore:
             similarity = round(1 - (dist / 2), 4)
             results.append({
                 "id":         doc_id,
+                "doc_id":     meta.get("doc_id", ""),
                 "text":       doc,
                 "source":     meta.get("source", ""),
                 "display":    meta.get("display", ""),
                 "url":        meta.get("url", ""),
                 "category":   meta.get("category", ""),
                 "state":      meta.get("state", ""),
+                "priority":   meta.get("priority", ""),
+                "language":   meta.get("language", ""),
+                "page":       meta.get("page", ""),
+                "section":    meta.get("section", ""),
+                "content_hash": meta.get("content_hash", ""),
+                "build_id":   meta.get("build_id", ""),
                 "similarity": similarity,
                 "vector_score": similarity,
                 "lexical_score": 0.0,
@@ -377,12 +560,19 @@ class VectorStore:
         for score, record in scored[:n]:
             results.append({
                 "id": record["id"],
+                "doc_id": record.get("doc_id", ""),
                 "text": record["text"],
                 "source": record["source"],
                 "display": record["display"],
                 "url": record["url"],
                 "category": record["category"],
                 "state": record["state"],
+                "priority": record["priority"],
+                "language": record["language"],
+                "page": record["page"],
+                "section": record["section"],
+                "content_hash": record["content_hash"],
+                "build_id": record["build_id"],
                 "similarity": 0.0,
                 "vector_score": 0.0,
                 "lexical_score": score,
@@ -631,6 +821,9 @@ class VectorStore:
             "collection": COLLECTION,
             "embedding_backend": self.embedding_backend,
             "embedding_dim": self.index_dim,
+            "build_id": self.index_manifest.get("build_id", ""),
+            "corpus_checksum": self.index_manifest.get("corpus_checksum", ""),
+            "index_validated": self.index_validated,
             "retrieval_mode": "hybrid_vector_lexical" if self.chunk_records else "vector_only",
             "lexical_chunks": len(self.chunk_records),
             "chroma_path": self._path_label(self.configured_chroma_dir),
