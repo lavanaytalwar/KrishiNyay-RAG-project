@@ -20,7 +20,7 @@ HEADERS = {
     "Accept": "application/json, text/plain, */*",
     "Origin": PORTAL.rstrip("/"),
     "Referer": PORTAL,
-    "User-Agent": "KrishiNyayAI/0.4 (+https://github.com/neha1422/rag-project)",
+    "User-Agent": "KrishiNyayAI/0.4 (+https://github.com/lavanaytalwar/KrishiNyay-RAG-project)",
 }
 
 
